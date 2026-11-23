@@ -144,10 +144,14 @@ def linea_necesita_busqueda_web(rep: Any) -> bool:
 
     Un unitario sin tienda ($55.000, certeza asumido o sin_precio) sigue
     buscándose: si no aparece ficha, ese monto se conserva. Catálogo,
-    historial, un precio confirmado y una banda que ya viene de una tienda
-    no se recotizan.
+    historial, un precio confirmado/firme del taller y una banda que ya viene
+    de una tienda no se recotizan.
     """
     if not isinstance(rep, dict):
+        return False
+    from .resolver_precio import linea_es_firme
+
+    if linea_es_firme(rep):
         return False
     if not nombre_repuesto_buscable(str(rep.get('nombre') or '')):
         return False

@@ -174,11 +174,17 @@ def lineas_pendientes_precio(cotizacion) -> list[dict[str, Any]]:
         CERTEZA_ASUMIDO,
         CERTEZA_CONFIRMADO,
         backfill_certeza,
+        linea_es_firme,
+    )
+    from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.revision_sugerencias import (
+        linea_cuenta_en_total,
     )
 
     out: list[dict[str, Any]] = []
     for r in cotizacion.repuestos or []:
-        if not isinstance(r, dict):
+        if not isinstance(r, dict) or not linea_cuenta_en_total(r):
+            continue
+        if linea_es_firme(r):
             continue
         certeza = backfill_certeza(r)
         if certeza in (CERTEZA_CONFIRMADO, CERTEZA_ASUMIDO):
@@ -231,18 +237,22 @@ def aplicar_confirmacion_linea(
     if especificacion:
         linea['especificacion'] = especificacion[:120]
         linea['especificacion_pendiente'] = False
-    linea['precio_unitario_clp'] = precio
-    linea['precio_min_clp'] = precio
-    linea['precio_max_clp'] = precio
-    linea['certeza'] = 'confirmado'
-    linea['precio_estimado'] = False
-    linea.pop('precio_referencia_mercado', None)
+    from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.resolver_precio import (
+        marcar_linea_firme_taller,
+    )
+    from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.revision_sugerencias import (
+        cerrar_dudas_precio_lineas_firmes,
+    )
+
+    marcar_linea_firme_taller(linea, precio)
+    linea['aceptado_por_taller'] = True
     linea['fuente_marketplace'] = 'proveedor'
     if proveedor is not None:
         linea['proveedor_id'] = proveedor.id
         linea['proveedor_nombre'] = proveedor.nombre
-    linea['precio_capturado_en'] = timezone.now().isoformat()
-    linea.pop('motivo_sin_precio', None)
+    now_iso = timezone.now().isoformat()
+    linea['precio_capturado_en'] = now_iso
+    linea['editado_en'] = now_iso
     linea['fuentes_n'] = 1
     linea['fuentes_detalle'] = [{
         'fuente': 'proveedor',
@@ -253,6 +263,10 @@ def aplicar_confirmacion_linea(
     }]
     reps[idx] = linea
     cotizacion.repuestos = reps
+    cotizacion.metadata = cerrar_dudas_precio_lineas_firmes(
+        getattr(cotizacion, 'metadata', None),
+        reps,
+    )
     if guardar_en_mis_precios:
         upsert_precio_proveedor(
             taller=cotizacion.taller,
@@ -305,10 +319,22 @@ def aplicar_asumir_lineas(cotizacion, repuesto_ids: list[str], *, modo: str = 't
         if not usar_ficha:
             linea['precio_max_clp'] = monto
         linea['certeza'] = 'asumido'
+        linea['origen_precio'] = 'taller'
+        linea['aceptado_por_taller'] = True
         linea['precio_estimado'] = True
         linea['precio_capturado_en'] = now
+        linea['editado_en'] = now
         linea.pop('motivo_sin_precio', None)
         reps[i] = linea
         n += 1
     cotizacion.repuestos = reps
+    if n > 0:
+        from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.revision_sugerencias import (
+            cerrar_dudas_precio_lineas_firmes,
+        )
+
+        cotizacion.metadata = cerrar_dudas_precio_lineas_firmes(
+            getattr(cotizacion, 'metadata', None),
+            reps,
+        )
     return n

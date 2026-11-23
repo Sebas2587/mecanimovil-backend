@@ -331,10 +331,7 @@ def _aplicar_precio_legacy(next_rep: dict[str, Any], hits: list[dict[str, Any]])
             precio_hit = _to_int_clp(hit.get('precio_unitario_clp'))
             if precio_hit > 0 and _hit_sirve(hit, precio_hit):
                 next_rep['precio_unitario_clp'] = precio_hit
-                if fuente == 'historial' and (
-                    str(hit.get('origen_precio') or '').strip().lower() == 'taller'
-                    or str(hit.get('certeza') or '').strip().lower() == CERTEZA_CONFIRMADO
-                ):
+                if fuente == 'historial' and linea_es_firme(hit):
                     next_rep['certeza'] = CERTEZA_CONFIRMADO
                     next_rep['origen_precio'] = 'taller'
                     next_rep['precio_estimado'] = False
@@ -435,8 +432,7 @@ def _resolver_con_confianza(
 
     hist_taller_hits = [
         h for h in _hits_con_precio(hits, ('historial',))
-        if str(h.get('origen_precio') or '').strip().lower() == 'taller'
-        or str(h.get('certeza') or '').strip().lower() == CERTEZA_CONFIRMADO
+        if linea_es_firme(h)
     ]
     if hist_taller_hits:
         precio = _to_int_clp(hist_taller_hits[0].get('precio_unitario_clp'))

@@ -612,6 +612,7 @@ class CotizacionCanalViewSet(viewsets.ModelViewSet):
         aplicar_totales_cotizacion(cotizacion)
         cotizacion.save(update_fields=[
             'repuestos',
+            'metadata',
             'costo_repuestos_clp',
             'descuento_clp',
             'total_clp',
@@ -973,6 +974,17 @@ class CotizacionCanalViewSet(viewsets.ModelViewSet):
             emision_pendiente,
             persistir_documento_emitido,
         )
+        from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.resolver_precio import (
+            _to_int_clp,
+            marcar_linea_firme_taller,
+        )
+        from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.revision_sugerencias import (
+            cerrar_dudas_precio_lineas_firmes,
+            linea_cuenta_en_total,
+        )
+        from mecanimovilapp.apps.ordenes.services.consulta_casas import (
+            cancelar_consultas_abiertas_cotizacion,
+        )
         from mecanimovilapp.apps.ordenes.services.precios_proveedor import (
             lineas_pendientes_precio,
         )
@@ -980,6 +992,33 @@ class CotizacionCanalViewSet(viewsets.ModelViewSet):
         tipo_doc = str(request.data.get('tipo_documento') or '').strip()
         if tipo_doc not in ('estimacion', 'cotizacion'):
             tipo_doc = 'cotizacion' if not lineas_pendientes_precio(cotizacion) else 'estimacion'
+
+        update_envio_fields = ['tipo_documento', 'tipo_documento_emitido', 'actualizado_en']
+        reps_actuales = [
+            dict(r) if isinstance(r, dict) else r
+            for r in (cotizacion.repuestos or [])
+        ]
+        cobradas = [
+            r for r in reps_actuales if isinstance(r, dict) and linea_cuenta_en_total(r)
+        ]
+        todas_cobradas_con_precio = all(
+            _to_int_clp(r.get('precio_unitario_clp')) > 0 for r in cobradas
+        )
+        if tipo_doc == 'cotizacion' and todas_cobradas_con_precio:
+            for r in reps_actuales:
+                if isinstance(r, dict) and linea_cuenta_en_total(r):
+                    marcar_linea_firme_taller(r)
+                    r['aceptado_por_taller'] = True
+            cotizacion.repuestos = reps_actuales
+            meta_firme = cerrar_dudas_precio_lineas_firmes(
+                getattr(cotizacion, 'metadata', None),
+                reps_actuales,
+            )
+            meta_firme['valores_estimativos'] = False
+            cotizacion.metadata = meta_firme
+            cancelar_consultas_abiertas_cotizacion(cotizacion.id)
+            update_envio_fields.extend(['repuestos', 'metadata'])
+
         if (
             tipo_doc == 'cotizacion'
             and bool(getattr(settings, 'DOCUMENTO_FIRME_GATE_ENABLED', False))
@@ -991,9 +1030,9 @@ class CotizacionCanalViewSet(viewsets.ModelViewSet):
                     'lineas_pendientes': pendientes,
                 })
         cotizacion.tipo_documento = tipo_doc
-        if not cotizacion.tipo_documento_emitido:
+        if tipo_doc == 'cotizacion' or not cotizacion.tipo_documento_emitido:
             cotizacion.tipo_documento_emitido = tipo_doc
-        cotizacion.save(update_fields=['tipo_documento', 'tipo_documento_emitido', 'actualizado_en'])
+        cotizacion.save(update_fields=update_envio_fields)
 
         if cotizacion.estado != 'borrador' and not emision_pendiente(cotizacion):
             raise ValidationError({'estado': 'La cotización ya fue enviada o cerrada.'})

@@ -251,6 +251,11 @@ def _repuestos_publicos(
             lo, hi = rango_publico_repuesto(item)
             pub['precio_min_clp'] = lo
             pub['precio_max_clp'] = hi
+        else:
+            unit = _clp_linea(item.get('precio_unitario_clp'))
+            if unit > 0:
+                pub['precio_min_clp'] = unit
+                pub['precio_max_clp'] = unit
         out.append(pub)
     return out
 

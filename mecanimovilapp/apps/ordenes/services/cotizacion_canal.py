@@ -545,11 +545,14 @@ _CAMPOS_PRECIO_CONFIRMADO = (
     'precio_min_clp',
     'precio_max_clp',
     'certeza',
+    'origen_precio',
+    'aceptado_por_taller',
     'fuente_marketplace',
     'proveedor_nombre',
     'proveedor_id',
     'precio_estimado',
     'precio_capturado_en',
+    'editado_en',
     'fuentes_n',
     'fuentes_detalle',
     'precio_referencia_mercado',
@@ -572,9 +575,15 @@ def fusionar_repuestos_edicion(
     """Conserva precio/fuente enriquecidos si el PATCH trae un snapshot más débil.
 
     Evita que el autosave pise líneas que la búsqueda web acaba de llenar.
-    Un PATCH con certeza confirmado/asumido y precio > 0 es edición del taller
-    y gana sobre la ficha web.
+    Cuando el taller escribe o acepta un monto (> 0) en PATCH, la línea queda
+    firme (origen_precio='taller') y gana sobre la ficha web.
     """
+    from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.resolver_precio import (
+        linea_es_firme,
+        marcar_linea_firme_taller,
+    )
+
+    now_iso = timezone.now().isoformat()
     by_id: dict[str, dict] = {}
     for rep in actuales:
         if isinstance(rep, dict) and rep.get('id'):
@@ -587,23 +596,80 @@ def fusionar_repuestos_edicion(
         prev = by_id.get(str(inc.get('id') or ''))
         if prev is None and not inc.get('id') and i < len(actuales) and isinstance(actuales[i], dict):
             prev = actuales[i]
+        fuente_inc = str(inc.get('fuente_marketplace') or '').strip().lower()
+        origen_inc = str(inc.get('origen_precio') or '').strip().lower()
+        certeza_inc = str(inc.get('certeza') or '').strip().lower()
+        precio_inc = _precio_clp(inc)
+
         if not isinstance(prev, dict):
-            out.append(inc)
+            merged = dict(inc)
+            merged['editado_en'] = now_iso
+            if precio_inc > 0 and (
+                linea_es_firme(merged)
+                or (
+                    fuente_inc not in ('catalogo', 'web', 'mercadolibre')
+                    and origen_inc not in ('catalogo', 'web', 'mercadolibre', 'proveedor')
+                )
+            ):
+                marcar_linea_firme_taller(merged, precio_inc)
+                merged['aceptado_por_taller'] = True
+                merged['precio_capturado_en'] = now_iso
+            out.append(merged)
             continue
 
         fuente_prev = str(prev.get('fuente_marketplace') or '').strip().lower()
-        fuente_inc = str(inc.get('fuente_marketplace') or '').strip().lower()
         certeza_prev = str(prev.get('certeza') or '').strip().lower()
-        certeza_inc = str(inc.get('certeza') or '').strip().lower()
         precio_prev = _precio_clp(prev)
-        precio_inc = _precio_clp(inc)
-        # El taller escribió o confirmó un monto: no restaurar la ficha web.
+        prev_firme = linea_es_firme(prev)
+
+        # El taller escribió un monto nuevo o aceptó explícitamente el monto actual.
+        precio_editado = precio_inc > 0 and precio_inc != precio_prev
+        aceptacion_explicita = precio_inc > 0 and (
+            linea_es_firme(inc)
+            or (
+                bool(inc.get('aceptado_por_taller'))
+                and not bool(prev.get('aceptado_por_taller'))
+            )
+            or (
+                certeza_inc == 'confirmado'
+                and certeza_prev != 'confirmado'
+                and fuente_inc not in ('catalogo', 'web', 'mercadolibre')
+                and origen_inc not in ('catalogo', 'web', 'mercadolibre')
+            )
+        )
+        if precio_editado or aceptacion_explicita:
+            merged = dict(inc)
+            marcar_linea_firme_taller(merged, precio_inc)
+            merged['aceptado_por_taller'] = True
+            merged['precio_capturado_en'] = now_iso
+            merged['editado_en'] = now_iso
+            out.append(merged)
+            continue
+
+        # El taller ya tenía la línea firme y el PATCH reenvía el mismo monto sin metadata firme.
+        if prev_firme and precio_inc == precio_prev:
+            merged = dict(inc)
+            marcar_linea_firme_taller(merged, precio_prev)
+            if prev.get('aceptado_por_taller'):
+                merged['aceptado_por_taller'] = True
+            if prev.get('precio_capturado_en'):
+                merged['precio_capturado_en'] = prev['precio_capturado_en']
+            if prev.get('editado_en'):
+                merged['editado_en'] = prev['editado_en']
+            if any(
+                merged.get(k) != prev.get(k)
+                for k in ('nombre', 'cantidad', 'especificacion', 'comentario', 'calidad', 'estado_sugerencia')
+            ):
+                merged['editado_en'] = now_iso
+            out.append(merged)
+            continue
+
         edicion_firme = (
             certeza_inc in _CERTEZAS_FIRMES_EDICION and precio_inc > 0
         )
         keep_confirmado = (
             not edicion_firme
-            and certeza_prev in _CERTEZAS_FIRMES_EDICION
+            and (prev_firme or certeza_prev in _CERTEZAS_FIRMES_EDICION)
             and precio_prev > 0
             and (certeza_inc not in _CERTEZAS_FIRMES_EDICION or precio_inc <= 0)
         )
@@ -621,7 +687,10 @@ def fusionar_repuestos_edicion(
             out.append(merged)
             continue
         if not keep_enriquecido:
-            out.append(inc)
+            merged = dict(inc)
+            if merged != prev:
+                merged['editado_en'] = now_iso
+            out.append(merged)
             continue
 
         merged = dict(inc)
@@ -646,6 +715,11 @@ def fusionar_repuestos_edicion(
         ):
             if key in prev:
                 merged[key] = prev[key]
+        if any(
+            merged.get(k) != prev.get(k)
+            for k in ('nombre', 'cantidad', 'especificacion', 'comentario', 'calidad', 'estado_sugerencia')
+        ):
+            merged['editado_en'] = now_iso
         out.append(merged)
     return out
 
@@ -684,8 +758,13 @@ def aplicar_edicion_cotizacion(cotizacion: CotizacionCanal, data: dict) -> Cotiz
         from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.familias_sensibles import (
             anotar_familia_en_linea,
         )
+        from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.resolver_precio import (
+            linea_es_firme,
+        )
         from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.revision_sugerencias import (
             anotar_revision_metadata,
+            cerrar_dudas_precio_lineas_firmes,
+            linea_cuenta_en_total,
             notificar_revision_al_taller,
             proponer_complementos,
         )
@@ -715,25 +794,38 @@ def aplicar_edicion_cotizacion(cotizacion: CotizacionCanal, data: dict) -> Cotiz
             if isinstance(rep, dict) else rep
             for rep in fusionadas
         ]
-        pedido_edicion = ' '.join(
-            parte for parte in (
-                cotizacion.servicio_nombre,
-                cotizacion.descripcion_problema,
-            ) if parte
-        )
+        # En PATCH nunca se reprocesa el texto del pedido ni se crean líneas nuevas.
         meta_ed = dict(cotizacion.metadata or {})
         reps_ed, dudas_ed = proponer_complementos(
             cotizacion.repuestos,
-            pedido_edicion,
+            '',
             descartadas=list(meta_ed.get('sugerencias_descartadas') or []),
             vehiculo={
                 'marca': cotizacion.vehiculo_marca,
                 'modelo': cotizacion.vehiculo_modelo,
                 'anio': cotizacion.vehiculo_anio,
             },
+            es_edicion=True,
         )
         cotizacion.repuestos = reps_ed
-        cotizacion.metadata = anotar_revision_metadata(meta_ed, reps_ed, dudas_ed)
+        dudas_previas = [
+            dict(d) for d in (meta_ed.get('dudas') or []) if isinstance(d, dict)
+        ]
+        ids_previos = {str(d.get('id') or '') for d in dudas_previas if d.get('id')}
+        dudas_combinadas = list(dudas_previas)
+        for d in dudas_ed:
+            did = str(d.get('id') or '')
+            if did and did not in ids_previos:
+                dudas_combinadas.append(d)
+                ids_previos.add(did)
+        meta_ed = anotar_revision_metadata(meta_ed, reps_ed, dudas_combinadas)
+        meta_ed = cerrar_dudas_precio_lineas_firmes(meta_ed, reps_ed)
+        cobradas_ed = [
+            r for r in reps_ed if isinstance(r, dict) and linea_cuenta_en_total(r)
+        ]
+        if cobradas_ed and all(linea_es_firme(r) for r in cobradas_ed):
+            meta_ed['valores_estimativos'] = False
+        cotizacion.metadata = meta_ed
         notificar_revision_al_taller(cotizacion, taller_presente=True)
     from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.mano_obra_lineas import (
         aplicar_mano_obra_en_edicion,
