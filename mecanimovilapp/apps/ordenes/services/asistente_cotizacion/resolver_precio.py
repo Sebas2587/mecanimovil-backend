@@ -56,20 +56,25 @@ def _confianza_habilitada() -> bool:
 
 
 def linea_es_firme(rep: dict[str, Any] | None) -> bool:
-    """True si la línea ya tiene precio firme confirmado o escrito por el taller."""
+    """True solo si el monto (> 0) lo escribió o aceptó explícitamente el taller."""
     if not isinstance(rep, dict):
         return False
     precio = _to_int_clp(rep.get('precio_unitario_clp'))
     if precio <= 0:
         return False
-    if str(rep.get('origen_precio') or '').strip().lower() == 'taller':
+    origen = str(rep.get('origen_precio') or '').strip().lower()
+    if origen == 'taller':
         return True
-    if str(rep.get('certeza') or '').strip().lower() == CERTEZA_CONFIRMADO:
-        return True
+    if origen:
+        return False
     fuente = str(rep.get('fuente_marketplace') or rep.get('fuente_repuesto') or '').strip().lower()
-    if fuente in _FUENTES_TALLER and rep.get('precio_estimado') is False:
-        return True
-    return False
+    if fuente in (*_FUENTES_TALLER, *_FUENTES_MERCADO):
+        return False
+    return bool(
+        rep.get('aceptado_por_taller') is True
+        or rep.get('precio_aceptado_taller') is True
+        or rep.get('confirmado_por_taller') is True
+    )
 
 
 def marcar_linea_firme_taller(
@@ -121,7 +126,9 @@ def aplicar_derivados_certeza(rep: dict[str, Any]) -> None:
     if linea_es_firme(rep):
         precio = _to_int_clp(rep.get('precio_unitario_clp'))
         rep['certeza'] = CERTEZA_CONFIRMADO
-        if not str(rep.get('origen_precio') or '').strip():
+        origen = str(rep.get('origen_precio') or '').strip().lower()
+        fuente = str(rep.get('fuente_marketplace') or rep.get('fuente_repuesto') or '').strip().lower()
+        if not origen and fuente not in (*_FUENTES_TALLER, *_FUENTES_MERCADO):
             rep['origen_precio'] = 'taller'
         rep['precio_estimado'] = False
         rep['precio_min_clp'] = precio
@@ -418,6 +425,7 @@ def _resolver_con_confianza(
             next_rep['precio_max_clp'] = precio
             next_rep['fuentes_n'] = 1
             next_rep['certeza'] = certeza
+            next_rep['origen_precio'] = fuente
             next_rep['factor_mercado'] = 1.0
             next_rep['fuentes_detalle'] = _detalle_fuentes(taller_hits[:1])
             next_rep.pop('motivo_sin_precio', None)

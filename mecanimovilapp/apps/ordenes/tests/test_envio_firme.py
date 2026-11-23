@@ -55,11 +55,33 @@ class LineaFirmeResolverPrecioTestCase(SimpleTestCase):
         self.assertFalse(linea_es_firme(None))
         self.assertFalse(linea_es_firme({'precio_unitario_clp': 0, 'origen_precio': 'taller'}))
         self.assertTrue(linea_es_firme({'precio_unitario_clp': 22000, 'origen_precio': 'taller'}))
-        self.assertTrue(linea_es_firme({'precio_unitario_clp': 22000, 'certeza': 'confirmado'}))
-        self.assertTrue(
+        self.assertTrue(linea_es_firme({'precio_unitario_clp': 22000, 'aceptado_por_taller': True}))
+        self.assertFalse(linea_es_firme({'precio_unitario_clp': 22000, 'certeza': 'confirmado'}))
+        self.assertFalse(
+            linea_es_firme({
+                'precio_unitario_clp': 22000,
+                'origen_precio': 'catalogo',
+                'certeza': CERTEZA_CONFIRMADO,
+            })
+        )
+        self.assertFalse(
             linea_es_firme({
                 'precio_unitario_clp': 22000,
                 'fuente_marketplace': 'catalogo',
+                'precio_estimado': False,
+            })
+        )
+        self.assertFalse(
+            linea_es_firme({
+                'precio_unitario_clp': 22000,
+                'origen_precio': 'web',
+                'certeza': CERTEZA_CONFIRMADO,
+            })
+        )
+        self.assertFalse(
+            linea_es_firme({
+                'precio_unitario_clp': 22000,
+                'fuente_marketplace': 'web',
                 'precio_estimado': False,
             })
         )
@@ -202,13 +224,68 @@ class LineaFirmeResolverPrecioTestCase(SimpleTestCase):
         self.assertLessEqual(out[1]['precio_min_clp'], 31000)
         self.assertGreaterEqual(out[1]['precio_max_clp'], 31000)
 
-    def test_aplicar_derivados_certeza_completa_origen_taller_en_confirmado(self):
+    def test_aplicar_derivados_certeza_no_marca_taller_en_catalogo_ni_web(self):
+        rep_catalogo = {
+            'nombre': 'Kit de embrague',
+            'precio_unitario_clp': 185000,
+            'precio_min_clp': 185000,
+            'precio_max_clp': 185000,
+            'origen_precio': 'catalogo',
+            'certeza': CERTEZA_CONFIRMADO,
+        }
+        aplicar_derivados_certeza(rep_catalogo)
+        self.assertEqual(rep_catalogo['certeza'], CERTEZA_CONFIRMADO)
+        self.assertEqual(rep_catalogo['origen_precio'], 'catalogo')
+        self.assertFalse(rep_catalogo['precio_estimado'])
+        self.assertFalse(linea_es_firme(rep_catalogo))
+
+        rep_catalogo_sin_origen = {
+            'nombre': 'Kit de embrague',
+            'precio_unitario_clp': 185000,
+            'fuente_marketplace': 'catalogo',
+            'certeza': CERTEZA_CONFIRMADO,
+        }
+        aplicar_derivados_certeza(rep_catalogo_sin_origen)
+        self.assertEqual(rep_catalogo_sin_origen['certeza'], CERTEZA_CONFIRMADO)
+        self.assertNotEqual(rep_catalogo_sin_origen.get('origen_precio'), 'taller')
+        self.assertFalse(linea_es_firme(rep_catalogo_sin_origen))
+
+        rep_web = {
+            'nombre': 'Filtro de aceite',
+            'precio_unitario_clp': 12500,
+            'origen_precio': 'web',
+            'fuente_marketplace': 'web',
+            'certeza': 'referencial',
+        }
+        aplicar_derivados_certeza(rep_web)
+        self.assertEqual(rep_web['origen_precio'], 'web')
+        self.assertFalse(linea_es_firme(rep_web))
+
+    @override_settings(PRECIO_CONFIANZA_ENABLED=True, FACTOR_MERCADO_MAX=2.50)
+    def test_resolver_precio_catalogo_no_marca_origen_taller_ni_firme(self):
+        linea = {
+            'nombre': 'Pastillas de freno delanteras',
+            'especificacion': 'Cerámica',
+            'precio_unitario_clp': 0,
+        }
+        resolver_precio_linea(
+            linea,
+            [self._hit('catalogo', 29990)],
+            confianza_enabled=True,
+        )
+        self.assertEqual(linea['precio_unitario_clp'], 29990)
+        self.assertEqual(linea['certeza'], CERTEZA_CONFIRMADO)
+        self.assertEqual(linea['origen_precio'], 'catalogo')
+        self.assertFalse(linea['precio_estimado'])
+        self.assertFalse(linea_es_firme(linea))
+
+    def test_aplicar_derivados_certeza_completa_origen_taller_en_aceptado_taller(self):
         rep = {
             'nombre': 'Kit de embrague',
             'precio_unitario_clp': 185000,
             'precio_min_clp': 140000,
             'precio_max_clp': 220000,
-            'certeza': CERTEZA_CONFIRMADO,
+            'aceptado_por_taller': True,
         }
         aplicar_derivados_certeza(rep)
         self.assertEqual(rep['certeza'], CERTEZA_CONFIRMADO)
@@ -216,3 +293,4 @@ class LineaFirmeResolverPrecioTestCase(SimpleTestCase):
         self.assertFalse(rep['precio_estimado'])
         self.assertEqual(rep['precio_min_clp'], 185000)
         self.assertEqual(rep['precio_max_clp'], 185000)
+        self.assertTrue(linea_es_firme(rep))
