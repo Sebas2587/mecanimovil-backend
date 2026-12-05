@@ -160,12 +160,17 @@ def proponer_complementos(
     Fuera de edición (alta/cotizar faltantes), lo que el pedido nombra entra
     como línea cobrable y el complemento no pedido queda pendiente.
     """
+    # En edición, NO copiar los dict para conservar cambios de fusionar_repuestos_edicion.
+    if es_edicion:
+        reps = list(repuestos or [])
+        for rep in reps:
+            if isinstance(rep, dict) and not rep.get('origen'):
+                _marcar_pedido(rep)
+        return reps, _dudas_edicion(reps)
     reps = [dict(rep) if isinstance(rep, dict) else rep for rep in (repuestos or [])]
     for rep in reps:
         if isinstance(rep, dict) and not rep.get('origen'):
             _marcar_pedido(rep)
-    if es_edicion:
-        return reps, _dudas_edicion(reps)
     if not _toca_embrague(pedido):
         dudas_sueltas = []
         for item in _items_a_cotizar(pedido, {'comprension_llm': {}}):

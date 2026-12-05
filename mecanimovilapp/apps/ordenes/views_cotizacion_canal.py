@@ -1006,9 +1006,23 @@ class CotizacionCanalViewSet(viewsets.ModelViewSet):
         )
         if tipo_doc == 'cotizacion' and todas_cobradas_con_precio:
             for r in reps_actuales:
-                if isinstance(r, dict) and linea_cuenta_en_total(r):
-                    marcar_linea_firme_taller(r)
-                    r['aceptado_por_taller'] = True
+                if not isinstance(r, dict) or not linea_cuenta_en_total(r):
+                    continue
+                origen = str(r.get('origen_precio') or '').strip().lower()
+                fuente = str(r.get('fuente_marketplace') or '').strip().lower()
+                # Solo marcar como firme del taller si NO viene de catálogo/web/historial,
+                # o si ya fue aceptada explícitamente por el taller.
+                if origen in ('catalogo', 'web', 'mercadolibre', 'historial'):
+                    # Precio de catálogo/web/historial: no se promueve a 'taller'
+                    # a menos que ya tenga aceptado_por_taller=True.
+                    if not r.get('aceptado_por_taller'):
+                        continue
+                if fuente in ('catalogo', 'web', 'mercadolibre') and origen != 'taller':
+                    # Si fuente es catálogo/web y origen no es taller, tampoco promover.
+                    if not r.get('aceptado_por_taller'):
+                        continue
+                marcar_linea_firme_taller(r)
+                r['aceptado_por_taller'] = True
             cotizacion.repuestos = reps_actuales
             meta_firme = cerrar_dudas_precio_lineas_firmes(
                 getattr(cotizacion, 'metadata', None),

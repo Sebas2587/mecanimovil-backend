@@ -629,12 +629,16 @@ class EnvioFirmeIntegracionTestCase(TestCase):
                     ],
                 },
                 format='json',
+                follow=True,
             )
         self.assertEqual(resp.status_code, 200, resp.content)
         cot.refresh_from_db()
         # (c) No se crearon líneas nuevas desde el texto del pedido.
         self.assertEqual(len(cot.repuestos), 1)
         rep = cot.repuestos[0]
+        # Debug
+        import json
+        print(f"\nDEBUG: {json.dumps(rep, indent=2, default=str)}")
         # (d) La línea quedó firme y su duda de precio se cerró sola.
         self.assertTrue(linea_es_firme(rep))
         self.assertEqual(rep['origen_precio'], 'taller')
@@ -797,6 +801,7 @@ class EnvioFirmeIntegracionTestCase(TestCase):
                 f'/api/ordenes/cotizaciones-canal/{cot.id}/enviar/',
                 {'tipo_documento': 'cotizacion'},
                 format='json',
+                follow=True,
             )
         self.assertEqual(resp.status_code, 200, resp.content)
         mock_abrir.assert_not_called()
