@@ -135,6 +135,12 @@ def casas_elegibles(taller_id: int, *, excluir_ids: set[int] | None = None) -> l
 
 def consultar_lineas_sin_precio_si_automatico(cotizacion: CotizacionCanal) -> dict:
     from mecanimovilapp.apps.agente_ia.models import TallerAgenteConfig
+    from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.resolver_precio import (
+        linea_es_firme,
+    )
+    from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.revision_sugerencias import (
+        linea_cuenta_en_total,
+    )
 
     config = TallerAgenteConfig.objects.filter(taller_id=cotizacion.taller_id).first()
     if config is None or not config.consulta_casas_automatica:
@@ -153,6 +159,8 @@ def consultar_lineas_sin_precio_si_automatico(cotizacion: CotizacionCanal) -> di
     for rep in cotizacion.repuestos or []:
         if not isinstance(rep, dict):
             continue
+        if not linea_cuenta_en_total(rep) or linea_es_firme(rep):
+            continue
         if str(rep.get('certeza') or '') != 'sin_precio':
             continue
         if int(rep.get('precio_unitario_clp') or 0) > 0:
@@ -169,6 +177,14 @@ def consultar_lineas_sin_precio_si_automatico(cotizacion: CotizacionCanal) -> di
     return {'lanzadas': lanzadas}
 
 
+def cancelar_consultas_abiertas_cotizacion(cotizacion_id: int) -> int:
+    """Cancela consultas WhatsApp abiertas al enviar una cotización firme."""
+    return ConsultaRepuesto.objects.filter(
+        cotizacion_id=cotizacion_id,
+        estado__in=ConsultaRepuesto.ESTADOS_ABIERTOS,
+    ).update(estado=ConsultaRepuesto.ESTADO_CANCELADA)
+
+
 def abrir_consultas(
     cotizacion: CotizacionCanal,
     repuesto_id: str,
@@ -177,9 +193,15 @@ def abrir_consultas(
     proveedor_id: int | None = None,
     solo_restantes: bool = False,
 ) -> dict[str, Any]:
+    from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.resolver_precio import (
+        linea_es_firme,
+    )
+
     repuesto = _linea(cotizacion, repuesto_id)
     if repuesto is None:
         return {'ok': False, 'motivo': 'linea_no_encontrada'}
+    if origen == 'automatico' and linea_es_firme(repuesto):
+        return {'ok': False, 'motivo': 'linea_firme', 'enviadas': 0}
     ya = set(
         ConsultaRepuesto.objects.filter(
             cotizacion=cotizacion,
@@ -605,6 +627,10 @@ def _aplicar_en_cotizacion(consulta: ConsultaRepuesto, parsed: dict) -> None:
         if idx is None:
             return
         rep = dict(reps[idx])
+        from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.resolver_precio import (
+            linea_es_firme,
+        )
+        es_firme = linea_es_firme(rep)
         opcion = {
             'casa': consulta.proveedor.nombre,
             'proveedor_id': consulta.proveedor_id,
@@ -621,8 +647,8 @@ def _aplicar_en_cotizacion(consulta: ConsultaRepuesto, parsed: dict) -> None:
         alta = False
         precio = int(parsed.get('precio_clp') or 0)
 
-        # Aplicar selección inteligente si hay múltiples opciones
-        if len(rep['opciones_casa']) > 1:
+        # Aplicar selección inteligente si hay múltiples opciones (nunca pisa una línea firme)
+        if not es_firme and len(rep['opciones_casa']) > 1:
             try:
                 from mecanimovilapp.apps.ordenes.services.seleccion_casa_repuestos import (
                     OpcionCasa,
@@ -680,7 +706,7 @@ def _aplicar_en_cotizacion(consulta: ConsultaRepuesto, parsed: dict) -> None:
                     )
                     if parsed.get('calidad'):
                         rep['calidad'] = parsed['calidad']
-        else:
+        elif not es_firme:
             # Una sola opción: usarla directamente
             precio = int(parsed.get('precio_clp') or 0)
             alta = float(parsed.get('confianza') or 0) >= CONFIANZA_ALTA and precio > 0

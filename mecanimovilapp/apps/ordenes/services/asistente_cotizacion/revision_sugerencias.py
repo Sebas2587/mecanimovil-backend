@@ -153,12 +153,20 @@ def proponer_complementos(
     *,
     descartadas: list[str] | None = None,
     vehiculo: dict | None = None,
+    es_edicion: bool = False,
 ) -> tuple[list[dict], list[dict]]:
-    """En una edición, no reescribe lo que el taller ya puso.
+    """En una edición, no reescribe lo que el taller ya puso ni crea líneas nuevas.
 
-    Lo que el pedido nombra entra como línea cobrable. Si todavía no tiene
-    precio, la duda lo dice. Solo el complemento no pedido queda pendiente.
+    Fuera de edición (alta/cotizar faltantes), lo que el pedido nombra entra
+    como línea cobrable y el complemento no pedido queda pendiente.
     """
+    # En edición, NO copiar los dict para conservar cambios de fusionar_repuestos_edicion.
+    if es_edicion:
+        reps = list(repuestos or [])
+        for rep in reps:
+            if isinstance(rep, dict) and not rep.get('origen'):
+                _marcar_pedido(rep)
+        return reps, _dudas_edicion(reps)
     reps = [dict(rep) if isinstance(rep, dict) else rep for rep in (repuestos or [])]
     for rep in reps:
         if isinstance(rep, dict) and not rep.get('origen'):
@@ -263,7 +271,8 @@ def resumen_para_cliente(cotizacion) -> str:
     if _hay_precio_no_firme(cotizacion) or _hay_duda_abierta(cotizacion):
         texto += (
             ' No des un precio cerrado. Hay un precio estimado o una duda sin confirmar: '
-            'no lo presentes como firme y no comentes la duda al cliente.'
+            'no lo presentes como firme y no comentes la duda al cliente. '
+            'Al cliente dile precio por confirmar.'
         )
     return texto
 
@@ -332,10 +341,17 @@ def registrar_evento(metadata: dict, tipo: str, *, nombre: str = '', linea_id: s
     return meta
 
 
-def notificar_revision_al_taller(cotizacion) -> None:
-    """Aviso interno al taller. No abre WhatsApp ni Meta."""
+def notificar_revision_al_taller(cotizacion, *, taller_presente: bool = False) -> None:
+    """Aviso interno al taller. Una push si no está en la cotización.
+
+    No abre WhatsApp ni Meta. La push es una por cotización, no por línea.
+    """
     pendientes = _contar_pendientes(cotizacion.repuestos or [])
-    if pendientes <= 0:
+    dudas = [
+        duda for duda in ((getattr(cotizacion, 'metadata', None) or {}).get('dudas') or [])
+        if isinstance(duda, dict) and not duda.get('confirmada')
+    ]
+    if pendientes <= 0 and not dudas:
         return
     usuario = getattr(cotizacion, 'creado_por', None)
     if usuario is None:
@@ -352,17 +368,25 @@ def notificar_revision_al_taller(cotizacion) -> None:
         and rep.get('origen') == ORIGEN_SUGERENCIA
         and rep.get('estado_sugerencia') == ESTADO_PENDIENTE
     ]
-    titulo = 'Revisa sugerencias de la cotización'
+    titulo = 'Revisa la cotización'
+    detalle = []
+    if pendientes:
+        detalle.append(
+            f'{pendientes} sugerencia(s) pendiente(s): {", ".join(nombres[:4])}'
+        )
+    if dudas:
+        detalle.append(f'{len(dudas)} duda(s)')
     mensaje = (
         f'La cotización "{cotizacion.servicio_nombre or "servicio"}" tiene '
-        f'{pendientes} sugerencia(s) pendiente(s): {", ".join(nombres[:4])}. '
-        'No se cobran ni se le prometen al cliente hasta que las aceptes o las descartes.'
+        + ' y '.join(detalle)
+        + '. No se cobran ni se le prometen al cliente hasta que las revises.'
     )
     data = {
         'type': 'revision_sugerencias_pendiente',
         'cotizacion_id': cotizacion.id,
         'conversation_id': cotizacion.conversation_id,
         'pendientes': pendientes,
+        'dudas': len(dudas),
     }
     Notificacion.crear_unica(
         usuario,
@@ -378,6 +402,26 @@ def notificar_revision_al_taller(cotizacion) -> None:
 
         if getattr(usuario, 'id', None):
             _emitir_ws_agente(usuario.id, 'revision_sugerencias_pendiente', **data)
+    except Exception:
+        pass
+    if taller_presente:
+        return
+    meta = dict(getattr(cotizacion, 'metadata', None) or {})
+    if meta.get('push_revision_enviada'):
+        return
+    try:
+        from mecanimovilapp.apps.usuarios.tasks import send_expo_push_notification
+
+        send_expo_push_notification.delay(
+            usuario.id,
+            titulo,
+            mensaje,
+            data,
+        )
+        meta['push_revision_enviada'] = True
+        cotizacion.metadata = meta
+        if getattr(cotizacion, 'pk', None) and hasattr(cotizacion, 'save'):
+            cotizacion.save(update_fields=['metadata', 'actualizado_en'])
     except Exception:
         pass
 
@@ -1029,7 +1073,107 @@ def _kit_tiene_ficha(rep: dict | None) -> bool:
     return bool(str(rep.get('nombre_producto') or '').strip())
 
 
+def _dudas_edicion(reps: list) -> list[dict]:
+    """Dudas derivadas solo de las líneas actuales en edición (sin reprocesar pedido)."""
+    dudas = []
+    for rep in reps:
+        if not isinstance(rep, dict) or not linea_cuenta_en_total(rep):
+            continue
+        nombre = str(rep.get('nombre') or '')
+        if int(rep.get('precio_unitario_clp') or 0) <= 0:
+            dudas.append({
+                'id': f'precio-{_norm(nombre).replace(" ", "-")}'[:48],
+                'texto': f'No hay precio de tienda para {nombre}. Confírmalo: no lo inventé.',
+                'confirmada': False,
+            })
+        elif _precio_es_estimado(rep):
+            dudas.append({
+                'id': f'precio-estimado-{_norm(nombre).replace(" ", "-")}'[:48],
+                'texto': (
+                    f'El precio de {nombre} es estimado, sin ficha de tienda. '
+                    'Confírmalo o ingrésalo antes de enviar.'
+                ),
+                'confirmada': False,
+            })
+        if rep.get('identidad') == 'sin_clasificar':
+            dudas.append({
+                'id': f'pieza-{_norm(nombre).replace(" ", "-")}'[:48],
+                'texto': (
+                    f'No clasifiqué «{nombre}». Quedó como pieza aparte: '
+                    'no se descartó ni se unió con otra.'
+                ),
+                'confirmada': False,
+            })
+    vistos = set()
+    unicas = []
+    for duda in dudas:
+        if duda['id'] in vistos:
+            continue
+        vistos.add(duda['id'])
+        unicas.append(duda)
+    return unicas
+
+
+def cerrar_dudas_precio_lineas_firmes(
+    metadata: dict | None,
+    repuestos: list | None,
+) -> dict:
+    """Cierra automáticamente las dudas de precio de líneas firmes del taller."""
+    from .resolver_precio import linea_es_firme
+
+    meta = dict(metadata or {})
+    dudas_orig = meta.get('dudas')
+    if not isinstance(dudas_orig, list) or not dudas_orig:
+        return meta
+
+    ids_cerrar: set[str] = set()
+    linea_ids_firmes: set[str] = set()
+    for rep in repuestos or []:
+        if not isinstance(rep, dict) or not linea_es_firme(rep):
+            continue
+        rid = str(rep.get('id') or '').strip()
+        if rid:
+            linea_ids_firmes.add(rid)
+        nombre = str(rep.get('nombre') or '').strip()
+        for variante in (nombre, _canon(nombre)):
+            slug = _norm(variante).replace(' ', '-')
+            if not slug:
+                continue
+            ids_cerrar.add(f'precio-{slug}'[:48])
+            ids_cerrar.add(f'precio-estimado-{slug}'[:48])
+            ids_cerrar.add(f'precio-copiado-{slug}'[:80])
+
+    if not ids_cerrar and not linea_ids_firmes:
+        return meta
+
+    nuevas = []
+    for duda in dudas_orig:
+        if not isinstance(duda, dict):
+            nuevas.append(duda)
+            continue
+        did = str(duda.get('id') or '')
+        ref_id = str(duda.get('repuesto_id') or duda.get('linea_id') or '').strip()
+        es_duda_precio_linea = (
+            did in ids_cerrar
+            or (
+                ref_id
+                and ref_id in linea_ids_firmes
+                and (did.startswith('precio-') or str(duda.get('tipo') or '') == 'precio')
+            )
+        )
+        if es_duda_precio_linea and not duda.get('confirmada'):
+            nuevas.append({**duda, 'confirmada': True})
+        else:
+            nuevas.append(duda)
+    meta['dudas'] = nuevas
+    return meta
+
+
 def _precio_es_estimado(rep: dict) -> bool:
+    from .resolver_precio import linea_es_firme
+
+    if linea_es_firme(rep):
+        return False
     if str(rep.get('url_producto') or rep.get('url_referencia') or '').strip():
         return False
     if rep.get('precio_estimado') is True:

@@ -120,6 +120,9 @@ class RepuestoCotizacionSerializer(serializers.Serializer):
         allow_blank=True,
         default='',
     )
+    origen_precio = serializers.CharField(required=False, allow_blank=True, default='')
+    aceptado_por_taller = serializers.BooleanField(required=False, default=False)
+    editado_en = serializers.CharField(required=False, allow_blank=True, default='')
     precio_min_clp = serializers.IntegerField(required=False, min_value=0)
     precio_max_clp = serializers.IntegerField(required=False, min_value=0)
     fuentes_n = serializers.IntegerField(required=False, min_value=0)
@@ -418,24 +421,11 @@ class CotizacionCanalSerializer(serializers.ModelSerializer):
         )
 
     def get_lineas_pendientes_precio(self, obj) -> list[dict]:
-        from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.resolver_precio import (
-            CERTEZA_ASUMIDO,
-            CERTEZA_CONFIRMADO,
-            backfill_certeza,
+        from mecanimovilapp.apps.ordenes.services.precios_proveedor import (
+            lineas_pendientes_precio,
         )
 
-        out: list[dict] = []
-        for r in self._repuestos_list(obj):
-            certeza = backfill_certeza(r)
-            if certeza in (CERTEZA_CONFIRMADO, CERTEZA_ASUMIDO):
-                continue
-            out.append({
-                'id': str(r.get('id') or ''),
-                'nombre': str(r.get('nombre') or ''),
-                'certeza': certeza,
-                'especificacion_pendiente': bool(r.get('especificacion_pendiente')),
-            })
-        return out
+        return lineas_pendientes_precio(obj)
 
     def get_puede_enviar_firme(self, obj) -> bool:
         return not self.get_lineas_pendientes_precio(obj)
