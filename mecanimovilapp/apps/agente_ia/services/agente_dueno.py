@@ -191,6 +191,35 @@ def _ejecutar(taller, accion: dict | None) -> str:
     return ''
 
 
+_VERBOS_ACCION = {
+    'crear_servicio': ('Crear', 'Sí, crear servicio'),
+    'pausar_servicio': ('Pausar', 'Sí, pausar'),
+    'activar_servicio': ('Activar', 'Sí, activar'),
+    'habilitar_mecanico': ('Habilitar a', 'Sí, habilitar'),
+    'pausar_mecanico': ('Pausar a', 'Sí, pausar'),
+}
+
+
+def _proponer_accion(accion: dict | None) -> dict | None:
+    # Deja la acción en espera del «sí»; no escribe nada.
+    if not isinstance(accion, dict) or not accion.get('listo'):
+        return None
+    verbo = _VERBOS_ACCION.get((accion.get('tipo') or '').strip())
+    if verbo is None:
+        return None
+    detalle = (accion.get('nombre') or '').strip() or 'el seleccionado'
+    precio = accion.get('precio_mano_obra_clp') or 0
+    if accion.get('tipo') == 'crear_servicio' and precio:
+        detalle += f' con mano de obra {precio}'
+        if accion.get('marca'):
+            detalle += f' para {accion.get("marca")} {accion.get("modelo") or ""}'.rstrip()
+    return {
+        'resumen': f'{verbo[0]} {detalle}. No he cambiado nada: responde «sí» para confirmarlo.',
+        'etiqueta': verbo[1],
+        'pendiente': {'tipo': 'accion_catalogo', 'accion': accion},
+    }
+
+
 def _disponibilidad_servicio(taller, nombre: str, oferta_id, disponible: bool) -> str:
     from mecanimovilapp.apps.servicios.models import OfertaServicio
 
@@ -265,7 +294,7 @@ def _crear_servicio(taller, accion: dict) -> str:
         disponible=True,
         tipo_servicio=tipo,
         costo_mano_de_obra_sin_iva=precio_num,
-        costo_repuestos_sin_iva=0,
+        costo_repuestos_sin_iva=Decimal(str(accion.get('repuestos_clp') or 0)) if tipo == 'con_repuestos' else 0,
         detalles_adicionales='',
         marca_vehiculo_seleccionada=marca,
         modelo_vehiculo_seleccionado=modelo,
@@ -448,10 +477,11 @@ def responder_agente_dueno(taller, texto: str, historial_cliente: list[dict] | N
         and es_pedido_cotizacion_cliente(texto)
     ):
         accion = None
-    hecho = _ejecutar(taller, accion)
+    propuesta = _proponer_accion(accion)
     decir = (decision.get('decir') or '').strip()
-    if hecho:
-        decir = f'{decir} {hecho}'.strip()
+    if propuesta:
+        # El texto del modelo puede dar el cambio por hecho: manda el de la propuesta.
+        decir = propuesta['resumen']
     vista = decision.get('vista') if isinstance(decision.get('vista'), dict) else {}
     filas = vista.get('filas') if isinstance(vista.get('filas'), list) else []
     filas_limpias = []
@@ -467,15 +497,17 @@ def responder_agente_dueno(taller, texto: str, historial_cliente: list[dict] | N
     pregunta = (decision.get('pregunta') or '').strip()
     if pregunta and pregunta not in decir:
         decir = f'{decir} {pregunta}'.strip()
+    confirmacion = {'etiqueta': propuesta['etiqueta'], 'tipo': 'accion'} if propuesta else None
     vista_guardar = {
         'titulo': str(vista.get('titulo') or 'Agente del taller')[:80],
         'resumen': decir or 'Listo.',
         'filas': filas_limpias,
-        'confirmacion': None,
+        'confirmacion': confirmacion,
     }
     Mensaje.objects.create(hilo=hilo, rol='agente', texto=vista_guardar['resumen'], vista=vista_guardar)
     hilo.ultima_tarjeta = {'filas': filas_limpias}
-    hilo.save(update_fields=['actualizado_en', 'ultima_tarjeta'])
+    hilo.accion_pendiente = propuesta['pendiente'] if propuesta else {}
+    hilo.save(update_fields=['actualizado_en', 'ultima_tarjeta', 'accion_pendiente'])
     _guardar(taller.id, historial, decir)
     return {
         'ok': True,
@@ -486,6 +518,6 @@ def responder_agente_dueno(taller, texto: str, historial_cliente: list[dict] | N
         'resumen': vista_guardar['resumen'],
         'filas': filas_limpias,
         'memoria_ids': [fila['id'] for fila in filas_limpias],
-        'confirmacion': None,
+        'confirmacion': confirmacion,
         'abrir_whatsapp': None,
     }

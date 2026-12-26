@@ -565,11 +565,13 @@ class CotizacionDesdeChatDuenoTests(TestCase):
         pregunta = self._decir('quiero que crees el servicio cambio de aceite con el repuesto filtro')
         self.assertIn('multimarca', pregunta['resumen'].lower())
         self.assertEqual(OfertaServicio.objects.filter(taller=self.taller).count(), 0)
-        hecho = self._decir('multimarca', pregunta['hilo_id'])
+        propuesta = self._decir('multimarca', pregunta['hilo_id'])
+        self.assertIn('multimarca', propuesta['resumen'].lower())
+        self.assertEqual(OfertaServicio.objects.filter(taller=self.taller).count(), 0)
+        self._decir('sí', pregunta['hilo_id'])
         oferta = OfertaServicio.objects.get(taller=self.taller)
         self.assertEqual(int(oferta.costo_mano_de_obra_sin_iva), 45000)
         self.assertEqual(int(oferta.costo_repuestos_sin_iva), 8000)
-        self.assertIn('multimarca', hecho['resumen'].lower())
 
     def test_sin_casos_dice_que_hoy_no_hay_nadie(self):
         respuesta = self._decir('hay clientes que necesiten cotización hoy?')

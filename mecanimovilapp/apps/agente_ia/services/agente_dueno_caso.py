@@ -774,9 +774,23 @@ def _empezar(taller, hilo, texto, user, casos, correcciones) -> dict:
     )
 
 
+def _confirmar_accion_catalogo(taller, accion, user) -> dict:
+    from mecanimovilapp.apps.agente_ia.services.agente_dueno import _ejecutar
+    from mecanimovilapp.apps.usuarios.services.taller_contexto import usuario_puede
+
+    recurso = 'mecanicos' if 'mecanico' in str((accion or {}).get('tipo')) else 'servicios'
+    if user is None or not usuario_puede(user, recurso):
+        resumen = 'No tienes permiso para este cambio. No guardé nada.'
+    else:
+        resumen = _ejecutar(taller, accion) or 'No guardé ningún cambio.'
+    return _turno(haciendo='Aplico lo confirmado', titulo='Listo', resumen=resumen, ancla='keep', accion_pendiente={})
+
+
 def _confirmar(taller, hilo, pendiente: dict, user, correcciones: list[dict]) -> dict:
     tipo = pendiente.get('tipo')
     try:
+        if tipo == 'accion_catalogo':
+            return _confirmar_accion_catalogo(taller, pendiente.get('accion'), user)
         if tipo == 'agendar':
             return _confirmar_agendar(taller, pendiente, correcciones)
         if tipo == 'contestar':
