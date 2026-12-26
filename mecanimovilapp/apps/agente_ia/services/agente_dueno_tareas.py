@@ -434,41 +434,33 @@ def cerrar_servicio(taller, texto: str, pendiente: dict) -> dict:
             },
             pasos=[{'texto': 'Revisé cotizaciones anteriores y no hay precio de esa mano de obra', 'estado': 'ahora'}],
         )
-    antes = OfertaServicio.objects.filter(taller=taller).count()
-    hecho = _crear_servicio(taller, {
-        'nombre': nombre,
-        'precio_mano_obra_clp': mano,
-        'con_repuestos': bool(repuestos),
-        'marca': marca,
-        'listo': True,
-    })
-    if OfertaServicio.objects.filter(taller=taller).count() == antes and 'quedó' not in hecho and 'Actualicé' not in hecho:
-        return _turno(
-            haciendo='Creo el servicio',
-            titulo='Nuevo servicio',
-            resumen=hecho,
-            ancla='keep',
-            accion_pendiente={},
-        )
-    if precios:
-        oferta = OfertaServicio.objects.filter(taller=taller, servicio__nombre__icontains=nombre).first()
-        if oferta is not None:
-            oferta.costo_repuestos_sin_iva = sum(precios.values())
-            oferta.save(update_fields=['costo_repuestos_sin_iva'])
-    detalle = ', '.join(f'{pieza} ${monto}' for pieza, monto in precios.items()) or 'sin precio de repuesto previo'
     donde = marca or 'multimarca'
+    detalle = ', '.join(f'{pieza} ${monto}' for pieza, monto in precios.items()) or 'sin precio de repuesto previo'
     return _turno(
-        haciendo='Creo el servicio',
-        titulo='Servicio listo',
-        resumen=f'{hecho} Alcance: {donde}. Repuestos: {detalle}.',
+        haciendo='Preparo el servicio',
+        titulo='Revisa antes de crear',
+        resumen=(
+            f'Crear {nombre} con mano de obra ${mano}. Alcance: {donde}. Repuestos: {detalle}. '
+            'No he guardado nada: responde «sí» para crearlo.'
+        ),
         ancla='keep',
-        accion_pendiente={},
+        confirmacion={'etiqueta': 'Sí, crear servicio', 'tipo': 'accion'},
+        accion_pendiente={
+            'tipo': 'accion_catalogo',
+            'accion': {
+                'tipo': 'crear_servicio',
+                'nombre': nombre,
+                'precio_mano_obra_clp': mano,
+                'con_repuestos': bool(repuestos),
+                'repuestos_clp': sum(precios.values()),
+                'marca': marca,
+                'listo': True,
+            },
+        },
         pasos=[
             {'texto': f'Alcance {donde}', 'estado': 'hecho'},
-            {'texto': 'Tomé los valores de cotizaciones anteriores del taller', 'estado': 'hecho'},
-            {'texto': 'El servicio quedó activo', 'estado': 'ahora'},
+            {'texto': 'Tomé los valores de cotizaciones anteriores del taller', 'estado': 'ahora'},
         ],
-        siguiente='Ya puedes usarlo al cotizar.',
     )
 
 

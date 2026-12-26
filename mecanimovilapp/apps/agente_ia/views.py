@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.exceptions import ValidationError
 
@@ -30,8 +30,18 @@ from mecanimovilapp.apps.suscripciones.cuotas_services import agente_ia_incluido
 from mecanimovilapp.apps.usuarios.services.taller_contexto import resolver_contexto_taller
 
 
+class NoEsMecanicoDeEquipo(BasePermission):
+    # El agente y su configuración son del dueño o gerente del taller.
+
+    message = 'Los mecánicos no tienen acceso al agente del taller.'
+
+    def has_permission(self, request, view):
+        _, _, rol = resolver_contexto_taller(request.user)
+        return rol != 'mecanico'
+
+
 class AgenteIaViewSet(viewsets.ViewSet):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, NoEsMecanicoDeEquipo]
 
     def _taller(self, request):
         taller, _, _ = resolver_contexto_taller(request.user)
@@ -410,6 +420,12 @@ class AgenteIaViewSet(viewsets.ViewSet):
             'eventos_recientes': eventos,
         })
 
+    @action(detail=False, methods=['get'], url_path='capacidades')
+    def capacidades(self, request):
+        # Permite a la app saber si puede delegarle acciones al agente.
+        self._taller(request)
+        return Response({'razonamiento': True, 'confirmacion_explicita': True})
+
     @action(detail=False, methods=['post'], url_path='dueno')
     def dueno(self, request):
         """Hilo del dueño. El contexto y la memoria son solo de este taller."""
@@ -420,6 +436,15 @@ class AgenteIaViewSet(viewsets.ViewSet):
         historial = request.data.get('historial') or []
         if not isinstance(historial, list):
             historial = []
+        if request.data.get('modo') == 'razonamiento':
+            from mecanimovilapp.apps.agente_ia.services.agente_dueno_razonador import responder_razonando
+            return Response(responder_razonando(
+                taller,
+                texto,
+                hilo_id=request.data.get('hilo_id'),
+                user=request.user,
+                confirmar=request.data.get('confirmar'),
+            ))
         from mecanimovilapp.apps.agente_ia.services.agente_dueno import responder_agente_dueno
         return Response(responder_agente_dueno(
             taller,
