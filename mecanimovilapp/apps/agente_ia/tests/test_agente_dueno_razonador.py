@@ -309,3 +309,134 @@ class AgenteRazonadorV2Tests(TestCase):
 
     def test_montos_escritos(self):
         self.assertEqual(montos_en('mano de obra 25 mil y filtro 12.500 o 8 lucas'), {25000, 12500, 8000})
+
+    def test_envio_sin_canal_conectado_no_pide_conectar_y_devuelve_auto_abrir_con_link_y_pdf(self):
+        from mecanimovilapp.apps.ordenes.models import CotizacionCanal
+
+        cot = CotizacionCanal.objects.create(
+            taller=self.taller,
+            creado_por=self.dueno,
+            es_libre=True,
+            cliente_nombre='Pedro Rojas',
+            cliente_telefono='+56977776666',
+            servicio_nombre='Cambio de embrague',
+            mano_obra_clp=Decimal('120000'),
+            costo_repuestos_clp=Decimal('95000'),
+            total_clp=Decimal('215000'),
+            estado='borrador',
+        )
+        prop = self._decir(
+            'Envíale a Pedro Rojas su cotización por WhatsApp con el PDF y link',
+            [_fc(
+                'proponer_enviar_mensaje_cliente',
+                cliente_nombre='Pedro Rojas',
+                telefono='+56977776666',
+                cotizacion_id=cot.id,
+                mensaje='Hola Pedro, te comparto tu cotización completa de cambio de embrague.',
+            )],
+        )
+        self.assertIsNotNone(prop['permiso'])
+        self.assertFalse(prop['permiso']['envio_automatico'])
+        self.assertNotIn('conectar', prop['resumen'].lower())
+        self.assertNotIn('no puedo enviarlo', prop['resumen'].lower())
+        self.assertEqual(prop['permiso']['accion_etiqueta'], 'Aprobar y abrir WhatsApp')
+
+        hecho = self._decir('Sí', [], hilo=prop['hilo_id'], confirmar=prop['confirmacion']['token'])
+        cot.refresh_from_db()
+        self.assertEqual(cot.estado, 'enviada')
+        self.assertTrue(cot.token)
+        self.assertIsNotNone(hecho['abrir_whatsapp'])
+        self.assertTrue(hecho['abrir_whatsapp']['auto_abrir'])
+        self.assertEqual(hecho['abrir_whatsapp']['telefono'], '+56977776666')
+        self.assertIn(cot.token, hecho['link_publico'])
+        self.assertIn(f'/api/ordenes/cotizaciones-publicas/{cot.token}/pdf/', hecho['pdf_url'])
+        self.assertIn(hecho['link_publico'], hecho['abrir_whatsapp']['texto'])
+        self.assertIn(hecho['pdf_url'], hecho['abrir_whatsapp']['texto'])
+
+    def test_envio_por_whatsapp_central_plataforma_cuando_taller_no_tiene_canal(self):
+        from unittest.mock import MagicMock
+
+        mock_resp = MagicMock(status_code=200)
+        with patch.dict(
+            'os.environ',
+            {
+                'PLATFORM_WHATSAPP_PHONE_NUMBER_ID': '999888777',
+                'PLATFORM_WHATSAPP_ACCESS_TOKEN': 'tok_plataforma_test',
+            },
+        ), patch(
+            'mecanimovilapp.apps.omnichannel.services.meta_graph.MetaGraphClient.send_whatsapp_text',
+            return_value=mock_resp,
+        ) as mock_text, patch(
+            'mecanimovilapp.apps.omnichannel.services.meta_graph.MetaGraphClient.send_whatsapp_media',
+            return_value=mock_resp,
+        ) as mock_media:
+            prop = self._decir(
+                'Envíale a Carla Díaz la cotización completa de cambio de pastillas por $85.000',
+                [_fc(
+                    'proponer_enviar_cotizacion_cliente',
+                    cliente_nombre='Carla Díaz',
+                    telefono='+56966665555',
+                    servicio_nombre='Cambio de pastillas delanteras',
+                    mano_obra_clp=35000,
+                    repuestos=[{'nombre': 'Juego pastillas Brembo', 'precio_clp': 50000, 'cantidad': 1}],
+                    vehiculo_marca='Toyota',
+                    vehiculo_modelo='Yaris',
+                    vehiculo_anio=2020,
+                    mensaje='Hola Carla, te envío la cotización completa para tu Toyota Yaris.',
+                )],
+            )
+            self.assertTrue(prop['permiso']['envio_automatico'])
+            self.assertEqual(prop['permiso']['canal'], 'WhatsApp central MecaniMovil')
+
+            hecho = self._decir('Aprobar', [], hilo=prop['hilo_id'], confirmar=prop['confirmacion']['token'])
+
+        mock_text.assert_called_once()
+        args_text = mock_text.call_args[0]
+        self.assertEqual(args_text[0], '999888777')
+        self.assertEqual(args_text[1], '56966665555')
+        self.assertIn('/cotizacion/', args_text[2])
+        mock_media.assert_called_once()
+        args_media = mock_media.call_args[0]
+        self.assertEqual(args_media[2], 'document')
+        self.assertIn('/pdf/', args_media[3])
+        self.assertIsNotNone(hecho['link_publico'])
+        self.assertIsNotNone(hecho['pdf_url'])
+        self.assertIsNone(hecho['abrir_whatsapp'])
+
+    def test_emision_y_envio_cotizacion_completa_end_to_end_sin_canal(self):
+        from mecanimovilapp.apps.ordenes.models import CotizacionCanal
+
+        antes = CotizacionCanal.objects.filter(taller=self.taller).count()
+        prop = self._decir(
+            'Contacta a Luis Pérez (+56955554444) y envíale cotización completa de afinamiento por $90.000',
+            [_fc(
+                'proponer_enviar_cotizacion_cliente',
+                cliente_nombre='Luis Pérez',
+                telefono='+56955554444',
+                servicio_nombre='Afinamiento completo',
+                mano_obra_clp=40000,
+                repuestos=[{'nombre': 'Kit bujías y filtros', 'precio_clp': 50000, 'cantidad': 1}],
+                vehiculo_marca='Kia',
+                vehiculo_modelo='Rio',
+                vehiculo_anio=2019,
+                vehiculo_patente='BBCD12',
+            )],
+        )
+        self.assertIsNotNone(prop['permiso'])
+        self.assertEqual(CotizacionCanal.objects.filter(taller=self.taller).count(), antes)
+
+        hecho = self._decir('Sí', [], hilo=prop['hilo_id'], confirmar=prop['confirmacion']['token'])
+        self.assertEqual(CotizacionCanal.objects.filter(taller=self.taller).count(), antes + 1)
+        cot = CotizacionCanal.objects.filter(taller=self.taller, cliente_nombre='Luis Pérez').first()
+        self.assertIsNotNone(cot)
+        self.assertEqual(cot.estado, 'enviada')
+        self.assertEqual(int(cot.total_clp), 90000)
+        self.assertTrue(cot.token)
+        self.assertEqual(hecho['link_publico'], cot.url_publica)
+        self.assertIn(cot.token, hecho['pdf_url'])
+        self.assertTrue(hecho['abrir_whatsapp']['auto_abrir'])
+
+    def test_prompt_prohibe_pedir_conectar_canal(self):
+        self._decir('Envíale un WhatsApp a Juan', [_dice('Buscando a Juan...')])
+        sys_inst = self.modelo.call_args.kwargs['system_instruction']
+        self.assertIn('PROHIBIDO responder "conecta tu canal de WhatsApp"', sys_inst)

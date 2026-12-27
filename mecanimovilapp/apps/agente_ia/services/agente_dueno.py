@@ -366,8 +366,12 @@ def _cerrar_turno(hilo, Mensaje, turno: dict) -> dict[str, Any]:
     elif abrir:
         abrir = {
             'telefono': str(abrir.get('telefono') or '')[:30],
-            'texto': str(abrir.get('texto') or '')[:1000],
+            'texto': str(abrir.get('texto') or '')[:2000],
+            'auto_abrir': bool(abrir.get('auto_abrir')),
         }
+    link_publico = str(turno.get('link_publico') or '').strip()[:500] or None
+    pdf_url = str(turno.get('pdf_url') or '').strip()[:500] or None
+    documento_url = str(turno.get('documento_url') or '').strip()[:500] or (pdf_url or link_publico)
     resumen = (turno.get('resumen') or 'Listo.').strip()
     vista = {
         'titulo': str(turno.get('titulo') or 'Agente del taller')[:80],
@@ -377,6 +381,9 @@ def _cerrar_turno(hilo, Mensaje, turno: dict) -> dict[str, Any]:
         'enlace': enlace,
         'pasos': _pasos_vista(turno.get('pasos')),
         'siguiente': str(turno.get('siguiente') or '')[:240],
+        'link_publico': link_publico,
+        'pdf_url': pdf_url,
+        'documento_url': documento_url,
     }
     Mensaje.objects.create(hilo=hilo, rol='agente', texto=resumen[:4000], vista=vista)
     ancla = turno.get('ancla') or 'keep'
@@ -401,6 +408,9 @@ def _cerrar_turno(hilo, Mensaje, turno: dict) -> dict[str, Any]:
         'memoria_ids': [fila['id'] for fila in filas],
         'confirmacion': confirmacion,
         'abrir_whatsapp': abrir,
+        'link_publico': link_publico,
+        'pdf_url': pdf_url,
+        'documento_url': documento_url,
         'enlace': enlace,
         'pasos': vista['pasos'],
         'siguiente': vista['siguiente'],

@@ -35,6 +35,7 @@ from mecanimovilapp.apps.agente_ia.services.agente_dueno_herramientas import (
     listar_y_clasificar_servicios,
     montos_en,
     plano,
+    proponer_enviar_cotizacion_cliente,
     proponer_enviar_mensaje_cliente,
     proponer_gestionar_caso,
     proponer_servicio,
@@ -65,6 +66,9 @@ def _turno(**datos) -> dict[str, Any]:
         'confirmacion': None,
         'permiso': None,
         'abrir_whatsapp': None,
+        'link_publico': None,
+        'pdf_url': None,
+        'documento_url': None,
         'ancla': 'keep',
         'accion_pendiente': {},
         'pasos': [],
@@ -175,6 +179,10 @@ class _SesionV2:
             res = proponer_enviar_mensaje_cliente(self.taller, self.user, args)
             return self._procesar_propuesta(nombre, res)
 
+        if nombre == 'proponer_enviar_cotizacion_cliente':
+            res = proponer_enviar_cotizacion_cliente(self.taller, self.user, args)
+            return self._procesar_propuesta(nombre, res)
+
         if nombre == 'proponer_gestionar_caso':
             res = proponer_gestionar_caso(self.taller, args)
             return self._procesar_propuesta(nombre, res)
@@ -237,8 +245,14 @@ def _system_instruction(taller) -> str:
         '4. CREAR/MODIFICAR SERVICIOS: antes de llamar proponer_servicio, verifica duplicados y si falta mano de obra, '
         'si lleva repuestos o para qué vehículos aplica, pregúntalo de forma breve y ordenada. Si faltan precios de '
         'repuestos, usa buscar_precios_mercado con marca y modelo de referencia.\n'
-        '5. MENSAJES A CLIENTES: antes de llamar proponer_enviar_mensaje_cliente, busca al cliente si no tienes su '
-        'teléfono o conversación, redacta un mensaje claro y natural, y pide permiso con la herramienta.\n'
+        '5. MENSAJES, COTIZACIONES Y DOCUMENTOS A CLIENTES (FLUJO COMPLETO DE PRINCIPIO A FIN): '
+        'PROHIBIDO responder "conecta tu canal de WhatsApp", pedir configurar integraciones o detenerte por falta de canal conectado. '
+        'Cuando el dueño pida contactar a un cliente o enviarle un mensaje, cotización completa, PDF o link: '
+        '(a) busca primero al cliente y sus servicios/cotizaciones pendientes (teléfono, correo, vehículo, órdenes, cotizaciones); '
+        '(b) si pidió enviar una cotización completa o documento, usa la cotización existente (cotizacion_id) o pasa los datos completos '
+        'en proponer_enviar_cotizacion_cliente / proponer_enviar_mensaje_cliente para que el sistema emita la cotización real con link público y PDF descargable; '
+        '(c) redacta un mensaje claro, estructurado y profesional y llama SIEMPRE a proponer_enviar_mensaje_cliente o proponer_enviar_cotizacion_cliente '
+        'para que al aprobar en un toque el sistema lo entregue automáticamente por el mejor canal disponible o abra WhatsApp directo con todo listo.\n'
         '6. RESPUESTAS CLARAS Y ORGANIZADAS: entrega resúmenes limpios, con conteos exactos, categorías o listas '
         'fáciles de leer en móvil. Si el dueño te da una regla permanente del taller, guárdala con guardar_regla_taller.'
     )
