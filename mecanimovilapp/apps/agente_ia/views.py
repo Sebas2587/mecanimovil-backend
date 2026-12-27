@@ -424,7 +424,7 @@ class AgenteIaViewSet(viewsets.ViewSet):
     def capacidades(self, request):
         # Permite a la app saber si puede delegarle acciones al agente.
         self._taller(request)
-        return Response({'razonamiento': True, 'confirmacion_explicita': True})
+        return Response({'razonamiento': True, 'confirmacion_explicita': True, 'tool_calling_nativo': True, 'version': 2})
 
     @action(detail=False, methods=['post'], url_path='dueno')
     def dueno(self, request):

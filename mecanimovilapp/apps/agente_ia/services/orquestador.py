@@ -1315,6 +1315,156 @@ def _llamar_gemini_agente(prompt: str) -> tuple[dict[str, Any] | None, str | Non
     return None, ultimo_error
 
 
+def _generation_config_herramientas(model: str, *, thinking: bool) -> dict[str, Any]:
+    """Configuración Gemini para function calling nativo (sin responseMimeType JSON)."""
+    from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.generador import (
+        _modelo_admite_thinking_level,
+    )
+
+    cfg: dict[str, Any] = {
+        'temperature': 0.35,
+        'maxOutputTokens': 4096,
+    }
+    if not thinking:
+        return cfg
+    if _modelo_admite_thinking_level(model):
+        cfg['thinkingConfig'] = {'thinkingLevel': 'low'}
+    else:
+        cfg['thinkingConfig'] = {'thinkingBudget': 2048}
+    return cfg
+
+
+def _extraer_turno_herramientas(body: dict[str, Any]) -> dict[str, Any] | None:
+    """Extrae functionCall(s) y/o texto visible de una respuesta Gemini generateContent."""
+    candidates = body.get('candidates') or []
+    if not candidates or not isinstance(candidates[0], dict):
+        return None
+    content = candidates[0].get('content') or {}
+    parts = content.get('parts') or []
+    if not isinstance(parts, list) or not parts:
+        return None
+
+    function_calls: list[dict[str, Any]] = []
+    textos: list[str] = []
+    model_parts: list[dict[str, Any]] = []
+
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        # Conservamos la parte para el historial multi-turno (incluye thoughtSignature si viene).
+        if part.get('functionCall') or not part.get('thought'):
+            model_parts.append(part)
+        fc = part.get('functionCall')
+        if isinstance(fc, dict) and fc.get('name'):
+            raw_args = fc.get('args')
+            function_calls.append({
+                'name': str(fc['name']).strip(),
+                'args': raw_args if isinstance(raw_args, dict) else {},
+            })
+            continue
+        if part.get('thought'):
+            continue
+        if isinstance(part.get('text'), str) and part['text'].strip():
+            textos.append(part['text'].strip())
+
+    if not function_calls and not textos:
+        return None
+    return {
+        'function_calls': function_calls,
+        'text': '\n\n'.join(textos).strip(),
+        'model_parts': model_parts,
+    }
+
+
+def _llamar_gemini_con_herramientas(
+    *,
+    contents: list[dict[str, Any]],
+    function_declarations: list[dict[str, Any]],
+    system_instruction: str = '',
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Llama a Gemini con function calling nativo (tools + multi-turno)."""
+    from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.generador import (
+        _url_generate_content,
+        modelos_gemini_cotizacion,
+        timeout_http_gemini,
+    )
+
+    api_key = (getattr(settings, 'GEMINI_API_KEY', '') or '').strip()
+    primario = (
+        getattr(settings, 'AGENTE_IA_GEMINI_MODEL', '')
+        or getattr(settings, 'ASISTENTE_COTIZACION_GEMINI_MODEL', '')
+        or getattr(settings, 'GEMINI_MODEL', 'gemini-3.1-flash-lite')
+        or 'gemini-3.1-flash-lite'
+    ).strip()
+    if not api_key:
+        return None, 'GEMINI_API_KEY no configurada.'
+
+    modelos = modelos_gemini_cotizacion(primario)
+    timeout = int(getattr(settings, 'AGENTE_IA_TIMEOUT', 25) or 25)
+    ultimo_error = 'Error de conexión con Gemini.'
+
+    for mi, modelo in enumerate(modelos):
+        usar_thinking = True
+        url = _url_generate_content(modelo, api_key)
+        timeout_modelo = timeout if mi == 0 else min(45, max(timeout, 35))
+        while True:
+            payload: dict[str, Any] = {
+                'contents': contents,
+                'tools': [{'functionDeclarations': function_declarations}],
+                'toolConfig': {'functionCallingConfig': {'mode': 'AUTO'}},
+                'generationConfig': _generation_config_herramientas(modelo, thinking=usar_thinking),
+            }
+            if system_instruction:
+                payload['systemInstruction'] = {'parts': [{'text': system_instruction}]}
+            try:
+                resp = requests.post(url, json=payload, timeout=timeout_http_gemini(timeout_modelo))
+            except (requests.ReadTimeout, requests.Timeout):
+                ultimo_error = 'Error de conexión con Gemini.'
+                logger.warning('Gemini tools timeout model=%s', modelo)
+                break
+            except requests.RequestException:
+                ultimo_error = 'Error de conexión con Gemini.'
+                logger.warning('Gemini tools red model=%s', modelo)
+                break
+
+            if resp.status_code == 200:
+                try:
+                    body = resp.json()
+                except ValueError:
+                    ultimo_error = 'Respuesta Gemini inesperada.'
+                    break
+                parsed = _extraer_turno_herramientas(body)
+                if parsed:
+                    if mi > 0:
+                        logger.info('Gemini tools ok con respaldo model=%s', modelo)
+                    return parsed, None
+                ultimo_error = 'Respuesta Gemini inesperada.'
+                break
+
+            if resp.status_code == 400 and usar_thinking:
+                logger.warning('Gemini tools HTTP 400 model=%s; reintenta sin thinking', modelo)
+                usar_thinking = False
+                continue
+
+            ultimo_error = f'Gemini HTTP {resp.status_code}'
+            logger.warning(
+                'Gemini tools HTTP %s model=%s body=%s',
+                resp.status_code,
+                modelo,
+                (resp.text or '')[:300],
+            )
+            if resp.status_code in (429, 503) and mi < len(modelos) - 1:
+                logger.warning(
+                    'Gemini tools HTTP %s model=%s; pasa a %s sin esperar',
+                    resp.status_code,
+                    modelo,
+                    modelos[mi + 1],
+                )
+            break
+
+    return None, ultimo_error
+
+
 def _construir_prompt_agente(
     *,
     nombre_taller: str,
