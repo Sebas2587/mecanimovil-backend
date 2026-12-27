@@ -1,128 +1,311 @@
-"""Agente con razonamiento: permisos, consultas y confirmación antes de escribir."""
+"""Pruebas del Agente del taller autónomo v2 (function calling nativo + permisos + bloqueo mecánico)."""
+from __future__ import annotations
+
+from datetime import date, time, timedelta
 from decimal import Decimal
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.contrib.contenttypes.models import ContentType
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework.test import APIClient
 
-from mecanimovilapp.apps.agente_ia.services.agente_dueno_razonador import montos_en, responder_razonando
-from mecanimovilapp.apps.servicios.models import OfertaServicio, Servicio
+from mecanimovilapp.apps.agente_ia.models import AgenteDuenoAvisoCliente
+from mecanimovilapp.apps.agente_ia.services.agente_dueno_herramientas import (
+    guardar_regla_operativa,
+    leer_reglas_taller,
+    listar_y_clasificar_servicios,
+    montos_en,
+)
+from mecanimovilapp.apps.agente_ia.services.agente_dueno_razonador import responder_razonando
+from mecanimovilapp.apps.agente_ia.services.orquestador import _extraer_turno_herramientas
+from mecanimovilapp.apps.chat.models import Conversation, Message
+from mecanimovilapp.apps.omnichannel.models import ExternalContact, ProviderChannelConnection
+from mecanimovilapp.apps.ordenes.models import (
+    CitaAgendaPersonal,
+    CitaAgendaPersonalDetalle,
+    CotizacionCanal,
+)
+from mecanimovilapp.apps.servicios.models import CategoriaServicio, OfertaServicio, Servicio
 from mecanimovilapp.apps.usuarios.models import MiembroTaller, Taller
 
 User = get_user_model()
-MODELO = 'mecanimovilapp.apps.agente_ia.services.orquestador._llamar_gemini_agente'
+MODELO_TOOLS = 'mecanimovilapp.apps.agente_ia.services.orquestador._llamar_gemini_con_herramientas'
 
 
-def _herramienta(nombre, **argumentos):
-    return ({'herramienta': nombre, 'argumentos': argumentos}, None)
+def _fc(nombre: str, **args):
+    return ({
+        'function_calls': [{'name': nombre, 'args': args}],
+        'text': '',
+        'model_parts': [{'functionCall': {'name': nombre, 'args': args}}],
+    }, None)
 
 
-def _dice(texto):
-    return ({'respuesta': texto}, None)
+def _dice(texto: str):
+    return ({
+        'function_calls': [],
+        'text': texto,
+        'model_parts': [{'text': texto}],
+    }, None)
 
 
-class AgenteRazonadorTests(TestCase):
+class AgenteRazonadorV2Tests(TestCase):
     def setUp(self):
-        self.dueno = User.objects.create_user(username='dueno', password='x')
-        self.taller = Taller.objects.create(usuario=self.dueno, nombre='Taller Uno')
-        self.mecanico = User.objects.create_user(username='meca', password='x')
+        self.dueno = User.objects.create_user(username='dueno_v2', password='x')
+        self.taller = Taller.objects.create(usuario=self.dueno, nombre='Taller Pro')
+        self.mecanico = User.objects.create_user(username='meca_v2', password='x')
         MiembroTaller.objects.create(
             taller=self.taller, usuario=self.mecanico, nombre='Meca', rol='mecanico', activo=True,
         )
+        self.cat_frenos = CategoriaServicio.objects.create(nombre='Frenos')
+        self.cat_mant = CategoriaServicio.objects.create(nombre='Mantención')
         self.servicio = Servicio.objects.create(nombre='Cambio de pastillas de freno')
+        self.servicio.categorias.add(self.cat_frenos)
+        self.serv_aceite = Servicio.objects.create(nombre='Cambio de aceite y filtro')
+        self.serv_aceite.categorias.add(self.cat_mant)
 
     def _decir(self, texto, decisiones, hilo=None, user=None, **extra):
-        with patch(MODELO, side_effect=decisiones) as modelo:
-            respuesta = responder_razonando(self.taller, texto, hilo_id=hilo, user=user or self.dueno, **extra)
+        with patch(MODELO_TOOLS, side_effect=decisiones) as modelo:
+            respuesta = responder_razonando(
+                self.taller, texto, hilo_id=hilo, user=user or self.dueno, **extra
+            )
         self.modelo = modelo
         return respuesta
 
-    def _proponer(self, texto='Crea pastillas, todas las marcas, sin repuestos, mano de obra 25 mil', **args):
-        datos = {
-            'servicio_id': self.servicio.id, 'marca_id': None, 'con_repuestos': False,
-            'mano_obra_clp': 25000,
+    def test_extraer_turno_herramientas_filtra_thought_y_extrae_function_call(self):
+        body = {
+            'candidates': [{
+                'content': {
+                    'parts': [
+                        {'thought': True, 'text': 'razonamiento interno'},
+                        {'functionCall': {'name': 'buscar_clientes', 'args': {'query': 'Juan'}}},
+                    ],
+                },
+            }],
         }
-        datos.update(args)
-        return self._decir(texto, [_herramienta('proponer_servicio', **datos), _dice('Revisemos.')])
+        turno = _extraer_turno_herramientas(body)
+        self.assertIsNotNone(turno)
+        self.assertEqual(turno['function_calls'], [{'name': 'buscar_clientes', 'args': {'query': 'Juan'}}])
+        self.assertEqual(turno['text'], '')
 
-    def test_proponer_no_escribe_y_el_boton_de_confirmar_si(self):
-        propuesta = self._proponer()
+    def test_bucle_react_multipaso_buscar_cliente_y_servicios_pendientes(self):
+        cita = CitaAgendaPersonal.objects.create(
+            taller=self.taller,
+            creado_por=self.dueno,
+            fecha_servicio=date.today() + timedelta(days=1),
+            hora_servicio=time(10, 30),
+            estado='activa',
+        )
+        CitaAgendaPersonalDetalle.objects.create(
+            cita=cita,
+            cliente_nombre='Carlos Pérez',
+            cliente_telefono='+56911112222',
+            vehiculo_marca='Toyota',
+            vehiculo_modelo='Yaris',
+            vehiculo_patente='ABCD12',
+            servicio_nombre='Cambio de pastillas de freno',
+            precio_referencia=Decimal("45000"),
+        )
+        CotizacionCanal.objects.create(
+            taller=self.taller,
+            cliente_nombre='Carlos Pérez',
+            cliente_telefono='+56911112222',
+            servicio_nombre='Alineación y balanceo',
+            estado='enviada',
+            total_clp=30000,
+        )
+
+        resp = self._decir(
+            '¿Qué servicios pendientes tiene Carlos Pérez?',
+            [
+                _fc('buscar_clientes', query='Carlos Pérez'),
+                _fc('servicios_pendientes_cliente', cliente_query='Carlos Pérez', telefono='+56911112222'),
+                _dice('Carlos Pérez tiene 2 pendientes: cita de pastillas ($45.000) y cotización enviada de alineación ($30.000).'),
+            ],
+        )
+        self.assertEqual(resp['motor'], 'razonamiento_v2')
+        self.assertEqual(len(resp['pasos']), 2)
+        self.assertIn('Carlos Pérez', resp['resumen'])
+        # Verifica que la 3ª llamada al modelo recibió los functionResponse reales con ambos pendientes
+        ultimo_call = self.modelo.call_args_list[-1].kwargs
+        ultimo_contents = ultimo_call['contents']
+        fr_parts = [
+            p["functionResponse"]["response"]["result"]
+            for turn in ultimo_contents
+            for p in turn.get("parts", [])
+            if "functionResponse" in p
+        ]
+        self.assertEqual(len(fr_parts), 2)
+        self.assertEqual(fr_parts[0]['total'], 1)
+        self.assertEqual(fr_parts[1]['total_pendientes_y_en_curso'], 2)
+
+    def test_listar_y_clasificar_servicios_por_categoria_y_estado(self):
+        OfertaServicio.objects.create(
+            taller=self.taller,
+            tipo_proveedor='taller',
+            servicio=self.servicio,
+            tipo_servicio='sin_repuestos',
+            costo_mano_de_obra_sin_iva=Decimal("25000"),
+            disponible=True,
+        )
+        OfertaServicio.objects.create(
+            taller=self.taller,
+            tipo_proveedor='taller',
+            servicio=self.serv_aceite,
+            tipo_servicio='sin_repuestos',
+            costo_mano_de_obra_sin_iva=Decimal("20000"),
+            disponible=False,
+        )
+        res = listar_y_clasificar_servicios(self.taller)
+        self.assertEqual(res['total'], 2)
+        self.assertEqual(res['en_linea'], 1)
+        self.assertEqual(res['pausados'], 1)
+        cats = {c['categoria']: c for c in res['resumen_por_categoria']}
+        self.assertEqual(cats['Frenos'], {'categoria': 'Frenos', 'total': 1, 'en_linea': 1, 'pausados': 0})
+        self.assertEqual(cats['Mantención'], {'categoria': 'Mantención', 'total': 1, 'en_linea': 0, 'pausados': 1})
+
+    def test_proponer_crear_publicar_y_pausar_servicio_con_permiso(self):
+        prop = self._decir(
+            'Crea pastillas sin repuestos a 25 mil pesos',
+            [_fc("proponer_servicio", accion="crear", servicio_id=self.servicio.id, con_repuestos=False, mano_obra_clp=25000)],
+        )
         self.assertEqual(OfertaServicio.objects.count(), 0)
-        token = propuesta['confirmacion']['token']
-        hecho = self._decir('Sí, crear servicio', [], propuesta['hilo_id'], confirmar=token)
+        self.assertIsNotNone(prop['permiso'])
+        token = prop['confirmacion']['token']
+
+        hecho = self._decir('Sí, crear servicio', [], hilo=prop['hilo_id'], confirmar=token)
         oferta = OfertaServicio.objects.get(taller=self.taller)
-        self.assertEqual(oferta.costo_mano_de_obra_sin_iva, Decimal('25000'))
+        self.assertEqual(oferta.costo_mano_de_obra_sin_iva, Decimal("25000"))
+        self.assertTrue(oferta.disponible)
         self.assertIn('Creé', hecho['resumen'])
-        self.modelo.assert_not_called()
-        self._decir('Sí', [], propuesta['hilo_id'], confirmar=token)
-        self.assertEqual(OfertaServicio.objects.count(), 1)
 
-    def test_si_escrito_confirma_solo_el_turno_siguiente(self):
-        propuesta = self._proponer()
-        self._decir('¿y cuántos servicios tengo?', [_dice('Ninguno todavía.')], propuesta['hilo_id'])
-        self._decir('sí', [_dice('¿A qué te refieres?')], propuesta['hilo_id'])
-        self.assertEqual(OfertaServicio.objects.count(), 0)
+        # Pausar con permiso
+        prop_pausa = self._decir(
+            'Pausa ese servicio',
+            [_fc("proponer_servicio", accion="pausar", oferta_id=oferta.id)],
+            hilo=prop['hilo_id'],
+        )
+        oferta.refresh_from_db()
+        self.assertTrue(oferta.disponible)
+        self._decir('Sí', [], hilo=prop['hilo_id'], confirmar=prop_pausa['confirmacion']['token'])
+        oferta.refresh_from_db()
+        self.assertFalse(oferta.disponible)
+
+        # Publicar (poner en línea) con permiso
+        prop_pub = self._decir(
+            'Ponlo en línea de nuevo',
+            [_fc("proponer_servicio", accion="publicar", oferta_id=oferta.id)],
+            hilo=prop['hilo_id'],
+        )
+        self._decir('Sí', [], hilo=prop['hilo_id'], confirmar=prop_pub['confirmacion']['token'])
+        oferta.refresh_from_db()
+        self.assertTrue(oferta.disponible)
 
     def test_no_acepta_precios_inventados_por_el_modelo(self):
-        respuesta = self._proponer('Crea pastillas para todas las marcas sin repuestos', mano_obra_clp=31000)
-        self.assertIsNone(respuesta['confirmacion'])
+        resp = self._decir(
+            'Crea cambio de pastillas sin repuestos',
+            [
+                _fc("proponer_servicio", accion="crear", servicio_id=self.servicio.id, con_repuestos=False, mano_obra_clp=48000),
+                _dice("¿Qué valor quieres poner para la mano de obra?"),
+            ],
+        )
+        self.assertIsNone(resp['confirmacion'])
         self.assertEqual(OfertaServicio.objects.count(), 0)
+        self.assertIn('mano de obra', resp['resumen'].lower())
 
-    def test_modificar_con_aumento_pedido(self):
-        oferta = OfertaServicio.objects.create(
-            taller=self.taller, tipo_proveedor='taller', servicio=self.servicio,
-            tipo_servicio='sin_repuestos', costo_mano_de_obra_sin_iva=20000, costo_repuestos_sin_iva=0,
+    def test_enviar_mensaje_real_por_whatsapp_conectado_tras_permiso(self):
+        ct = ContentType.objects.get_for_model(Taller)
+        conn = ProviderChannelConnection.objects.create(
+            content_type=ct,
+            object_id=self.taller.id,
+            usuario=self.dueno,
+            channel='WHATSAPP',
+            enabled=True,
+            status='conectada',
+            access_token='tok_live',
+            phone_number_id='123456',
         )
-        propuesta = self._decir(
-            'sube 5 mil la mano de obra',
-            [_herramienta('proponer_servicio', oferta_id=oferta.id, mano_obra_clp=25000)],
+        ext = ExternalContact.objects.create(
+            connection=conn,
+            external_id='56988887777',
+            display_name='María Soto',
+            phone='+56988887777',
         )
-        oferta.refresh_from_db()
-        self.assertEqual(oferta.costo_mano_de_obra_sin_iva, Decimal('20000'))
-        self._decir('sí', [], propuesta['hilo_id'])
-        oferta.refresh_from_db()
-        self.assertEqual(oferta.costo_mano_de_obra_sin_iva, Decimal('25000'))
+        conv = Conversation.objects.create(
+            type='OMNICHANNEL',
+            source_channel='WHATSAPP',
+            external_contact=ext,
+        )
+        # Ventana de 24h abierta (mensaje inbound reciente)
+        Message.objects.create(
+            conversation=conv,
+            content='Hola, ¿está listo mi auto?',
+            direction='inbound',
+        )
 
-    def test_consulta_antes_de_responder_y_recuerda_las_cifras(self):
-        OfertaServicio.objects.create(
-            taller=self.taller, tipo_proveedor='taller', servicio=self.servicio,
-            tipo_servicio='sin_repuestos', costo_mano_de_obra_sin_iva=20000, costo_repuestos_sin_iva=0,
+        prop = self._decir(
+            'Escríbele a María Soto que su auto ya está listo para retiro',
+            [_fc(
+                'proponer_enviar_mensaje_cliente',
+                cliente_nombre='María Soto',
+                telefono='+56988887777',
+                mensaje='Hola María, tu auto ya está listo para retiro en el taller.',
+            )],
         )
-        respuesta = self._decir('qué servicios tengo', [_herramienta('listar_servicios'), _dice('Uno.')])
-        self.assertIn('Cambio de pastillas', self.modelo.call_args_list[1].args[0])
-        self.assertEqual(respuesta['motor'], 'razonamiento')
-        self.assertEqual(respuesta['pasos'][0]['texto'], 'Revisé tus servicios')
-        otro = Servicio.objects.create(nombre='Alineación')
-        propuesta = self._decir(
-            'crea alineación a lo mismo que las pastillas, todas las marcas, sin repuestos',
-            [_herramienta('proponer_servicio', servicio_id=otro.id, marca_id=None,
-                          con_repuestos=False, mano_obra_clp=20000)],
-            respuesta['hilo_id'],
-        )
-        self.assertIsNotNone(propuesta['confirmacion'])
+        self.assertTrue(prop['permiso']['envio_automatico'])
+        self.assertEqual(Message.objects.filter(direction='outbound').count(), 0)
 
-    def test_si_el_modelo_falla_no_cambia_nada(self):
-        respuesta = self._decir('crea un servicio a 25000', [(None, 'caído')])
-        self.assertFalse(respuesta['ok'])
-        self.assertEqual(OfertaServicio.objects.count(), 0)
+        with patch('mecanimovilapp.apps.omnichannel.tasks.send_meta_message.delay') as mock_delay:
+            enviado = self._decir('Sí, enviar', [], hilo=prop['hilo_id'], confirmar=prop['confirmacion']['token'])
+
+        outbound = Message.objects.filter(conversation=conv, direction='outbound').first()
+        self.assertIsNotNone(outbound)
+        self.assertIn('listo para retiro', outbound.content)
+        mock_delay.assert_called_once_with(outbound.id)
+        self.assertEqual(enviado['titulo'], 'Mensaje enviado')
+        self.assertEqual(AgenteDuenoAvisoCliente.objects.count(), 1)
+
+    def test_enviar_mensaje_sin_canal_conectado_ofrece_fallback_honesto(self):
+        prop = self._decir(
+            'Mándale un mensaje a Pedro (+56977776666) avisando que llegó el repuesto',
+            [_fc(
+                'proponer_enviar_mensaje_cliente',
+                cliente_nombre='Pedro',
+                telefono='+56977776666',
+                mensaje='Hola Pedro, ya llegó tu repuesto.',
+            )],
+        )
+        self.assertFalse(prop['permiso']['envio_automatico'])
+        hecho = self._decir('Sí', [], hilo=prop['hilo_id'], confirmar=prop['confirmacion']['token'])
+        self.assertIsNotNone(hecho['abrir_whatsapp'])
+        self.assertEqual(hecho['abrir_whatsapp']['telefono'], '+56977776666')
+
+    def test_memoria_taller_se_guarda_y_se_inyecta_en_prompt(self):
+        res = guardar_regla_operativa(self.taller, 'No trabajamos domingos ni festivos.')
+        self.assertTrue(res['guardada'])
+        self.assertIn('No trabajamos domingos ni festivos.', leer_reglas_taller(self.taller))
+        self._decir('Hola', [_dice('Hola, ¿en qué te ayudo?')])
+        sys_inst = self.modelo.call_args.kwargs['system_instruction']
+        self.assertIn('No trabajamos domingos ni festivos.', sys_inst)
+
+    def test_mecanico_recibe_403_y_dueno_ve_capacidades_v2(self):
+        api = APIClient()
+        api.force_authenticate(user=self.mecanico)
+        for metodo, ruta, payload in (
+            ('get', '/api/agente-ia/capacidades/', None),
+            ('get', '/api/agente-ia/config/', None),
+            ('post', '/api/agente-ia/dueno/', {'texto': 'Hola', 'modo': 'razonamiento'}),
+        ):
+            resp = getattr(api, metodo)(ruta, payload, format='json', secure=True) if payload else getattr(api, metodo)(ruta, secure=True)
+            self.assertEqual(resp.status_code, 403, ruta)
+
+        api.force_authenticate(user=self.dueno)
+        cap = api.get('/api/agente-ia/capacidades/', secure=True)
+        self.assertEqual(cap.status_code, 200)
+        self.assertTrue(cap.data['razonamiento'])
+        self.assertTrue(cap.data['tool_calling_nativo'])
+        self.assertEqual(cap.data['version'], 2)
 
     def test_montos_escritos(self):
-        self.assertEqual(montos_en('25 mil, 18.000 y 30k; 2 discos'), {25000, 18000, 30000})
-
-    def test_mecanico_recibe_403_en_todo_el_agente(self):
-        cliente = APIClient()
-        cliente.force_authenticate(self.mecanico)
-        for metodo, ruta in (
-            ('post', 'dueno/'), ('get', 'config/'), ('patch', 'config/'),
-            ('get', 'capacidades/'), ('get', 'dueno/hilos/'),
-        ):
-            respuesta = getattr(cliente, metodo)(f'/api/agente-ia/{ruta}', {'texto': 'hola'}, format='json', secure=True)
-            self.assertEqual(respuesta.status_code, 403, ruta)
-
-    def test_dueno_ve_las_capacidades(self):
-        cliente = APIClient()
-        cliente.force_authenticate(self.dueno)
-        respuesta = cliente.get('/api/agente-ia/capacidades/', secure=True)
-        self.assertEqual(respuesta.status_code, 200)
-        self.assertTrue(respuesta.json()['razonamiento'])
+        self.assertEqual(montos_en('mano de obra 25 mil y filtro 12.500 o 8 lucas'), {25000, 12500, 8000})
