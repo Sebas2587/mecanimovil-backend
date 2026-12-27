@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import secrets
 from datetime import time
 
@@ -54,6 +55,26 @@ def _base_url_publica() -> str:
 
 def construir_url_publica_cotizacion(token: str) -> str:
     return f'{_base_url_publica()}/cotizacion/{token}'
+
+
+def _base_url_api_publica() -> str:
+    explicit = (
+        getattr(settings, 'BACKEND_PUBLIC_URL', '')
+        or os.environ.get('BACKEND_PUBLIC_URL', '')
+        or os.environ.get('API_PUBLIC_BASE_URL', '')
+    ).strip()
+    if explicit:
+        return explicit.rstrip('/')
+    render_host = (os.environ.get('RENDER_EXTERNAL_HOSTNAME', '') or '').strip()
+    if render_host:
+        if render_host.startswith('http://') or render_host.startswith('https://'):
+            return render_host.rstrip('/')
+        return f'https://{render_host}'.rstrip('/')
+    return 'https://mecanimovil-api.onrender.com'
+
+
+def construir_url_pdf_cotizacion(token: str) -> str:
+    return f'{_base_url_api_publica()}/api/ordenes/cotizaciones-publicas/{token}/pdf/'
 
 
 def resolver_dias_validez(*, taller=None, dias=None) -> int:

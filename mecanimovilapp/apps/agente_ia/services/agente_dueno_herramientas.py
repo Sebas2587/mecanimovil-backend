@@ -60,7 +60,8 @@ HERRAMIENTAS_LECTURA = {
 
 HERRAMIENTAS_PROPUESTA = {
     'proponer_servicio': 'Preparé permiso para cambiar un servicio',
-    'proponer_enviar_mensaje_cliente': 'Preparé permiso para escribirle a un cliente',
+    'proponer_enviar_mensaje_cliente': 'Preparé permiso para enviar mensaje al cliente',
+    'proponer_enviar_cotizacion_cliente': 'Preparé permiso para emitir y enviar la cotización al cliente',
     'proponer_gestionar_caso': 'Preparé permiso para gestionar un caso del taller',
     'preparar_borrador_cotizacion': 'Armé un borrador de cotización',
 }
@@ -226,20 +227,90 @@ FUNCTION_DECLARATIONS: list[dict[str, Any]] = [
     {
         'name': 'proponer_enviar_mensaje_cliente',
         'description': (
-            'Prepara una propuesta con permiso explícito para enviar un mensaje real a un cliente. '
-            'Verifica si existe canal conectado (WhatsApp/Instagram/Messenger/App) para envío automático '
-            'desde el servidor tras aprobación, o indica honestamente si se usará abrir WhatsApp manual.'
+            'Prepara y pide permiso explícito para enviar un mensaje (y opcionalmente una cotización real con link público y PDF) '
+            'a un cliente. Funciona SIEMPRE tenga o no canal conectado: al aprobar, el sistema entrega por el mejor canal '
+            'disponible (WhatsApp Business del taller, WhatsApp central MecaniMovil, Chat de la app, Correo o apertura directa '
+            'de WhatsApp en 1 toque con todo listo). NUNCA le pidas al dueño conectar un canal antes de llamar esta herramienta.'
         ),
         'parameters': {
             'type': 'OBJECT',
             'properties': {
                 'cliente_nombre': {'type': 'STRING', 'description': 'Nombre del cliente destinatario.'},
-                'mensaje': {'type': 'STRING', 'description': 'Texto exacto del mensaje a enviar.'},
-                'telefono': {'type': 'STRING', 'description': 'Teléfono del cliente (opcional).'},
+                'mensaje': {'type': 'STRING', 'description': 'Texto completo y profesional del mensaje a enviar.'},
+                'telefono': {'type': 'STRING', 'description': 'Teléfono/WhatsApp del cliente.'},
+                'email': {'type': 'STRING', 'description': 'Correo electrónico del cliente (opcional).'},
                 'conversacion_id': {'type': 'INTEGER', 'description': 'ID de Conversation si se conoce.'},
                 'caso_id': {'type': 'STRING', 'description': 'ID de caso (ej. cita:12, orden:5, cotizacion:8).'},
+                'cotizacion_id': {'type': 'INTEGER', 'description': 'ID de CotizacionCanal existente para adjuntar su link público y PDF.'},
+                'incluir_link_publico': {'type': 'BOOLEAN', 'description': 'Incluir link público de cotización (default true).'},
+                'incluir_pdf': {'type': 'BOOLEAN', 'description': 'Incluir PDF descargable de cotización (default true).'},
+                'crear_cotizacion_completa': {
+                    'type': 'OBJECT',
+                    'description': 'Si el dueño pide enviar una cotización nueva completa, entrega aquí sus datos para emitirla con link público y PDF reales.',
+                    'properties': {
+                        'servicio_nombre': {'type': 'STRING'},
+                        'mano_obra_clp': {'type': 'INTEGER'},
+                        'repuestos': {
+                            'type': 'ARRAY',
+                            'items': {
+                                'type': 'OBJECT',
+                                'properties': {
+                                    'nombre': {'type': 'STRING'},
+                                    'precio_clp': {'type': 'INTEGER'},
+                                    'cantidad': {'type': 'INTEGER'},
+                                },
+                            },
+                        },
+                        'vehiculo_marca': {'type': 'STRING'},
+                        'vehiculo_modelo': {'type': 'STRING'},
+                        'vehiculo_anio': {'type': 'INTEGER'},
+                        'vehiculo_patente': {'type': 'STRING'},
+                        'descripcion_problema': {'type': 'STRING'},
+                        'modalidad': {'type': 'STRING', 'enum': ['taller', 'domicilio']},
+                    },
+                },
             },
             'required': ['cliente_nombre', 'mensaje'],
+        },
+    },
+    {
+        'name': 'proponer_enviar_cotizacion_cliente',
+        'description': (
+            'Emite (o usa una existente) una cotización formal completa con link público y PDF descargable y la envía al cliente '
+            'tras aprobación en 1 toque. Funciona SIEMPRE, aunque el taller no tenga WhatsApp conectado.'
+        ),
+        'parameters': {
+            'type': 'OBJECT',
+            'properties': {
+                'cliente_nombre': {'type': 'STRING', 'description': 'Nombre del cliente.'},
+                'telefono': {'type': 'STRING', 'description': 'Teléfono/WhatsApp del cliente.'},
+                'email': {'type': 'STRING', 'description': 'Correo electrónico del cliente (opcional).'},
+                'mensaje': {'type': 'STRING', 'description': 'Mensaje estructurado acompañando la cotización.'},
+                'cotizacion_id': {'type': 'INTEGER', 'description': 'ID de CotizacionCanal existente si ya existe.'},
+                'servicio_nombre': {'type': 'STRING', 'description': 'Nombre del servicio a cotizar (si se crea nueva).'},
+                'mano_obra_clp': {'type': 'INTEGER', 'description': 'Mano de obra en CLP.'},
+                'repuestos': {
+                    'type': 'ARRAY',
+                    'description': 'Lista de repuestos con nombre, precio_clp y cantidad.',
+                    'items': {
+                        'type': 'OBJECT',
+                        'properties': {
+                            'nombre': {'type': 'STRING'},
+                            'precio_clp': {'type': 'INTEGER'},
+                            'cantidad': {'type': 'INTEGER'},
+                        },
+                    },
+                },
+                'vehiculo_marca': {'type': 'STRING'},
+                'vehiculo_modelo': {'type': 'STRING'},
+                'vehiculo_anio': {'type': 'INTEGER'},
+                'vehiculo_patente': {'type': 'STRING'},
+                'descripcion_problema': {'type': 'STRING'},
+                'modalidad': {'type': 'STRING', 'enum': ['taller', 'domicilio']},
+                'incluir_link_publico': {'type': 'BOOLEAN'},
+                'incluir_pdf': {'type': 'BOOLEAN'},
+            },
+            'required': ['cliente_nombre'],
         },
     },
     {
@@ -1259,83 +1330,32 @@ def proponer_enviar_mensaje_cliente(
     user,
     args: dict[str, Any],
 ) -> dict[str, Any] | tuple[dict[str, Any], str, list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
-    from mecanimovilapp.apps.agente_ia.services.agente_dueno_caso import casos_abiertos
+    from mecanimovilapp.apps.agente_ia.services.agente_dueno_envio import proponer_envio_cliente
 
-    mensaje = str(args.get('mensaje') or '').strip()[:1200]
-    if not mensaje:
-        return {'error': 'Falta el texto del mensaje para el cliente.'}
-
-    cliente_nombre = str(args.get('cliente_nombre') or '').strip()[:200]
-    telefono = str(args.get('telefono') or '').strip()[:30]
-    caso_id = str(args.get('caso_id') or '').strip()
-    conversacion_id = args.get('conversacion_id')
-
-    if caso_id and (not cliente_nombre or not telefono):
-        caso = next((c for c in casos_abiertos(taller) if c.get('id') == caso_id), None)
-        if caso:
-            cliente_nombre = cliente_nombre or (caso.get('cliente') or '')
-            telefono = telefono or (caso.get('telefono') or '')
-
-    conv = _resolver_conversacion_cliente(
+    return proponer_envio_cliente(
         taller,
         user,
-        conversacion_id=entero(conversacion_id) if conversacion_id else None,
-        caso_id=caso_id,
-        telefono=telefono,
-        cliente_nombre=cliente_nombre,
+        args,
+        resolver_conversacion_fn=_resolver_conversacion_cliente,
     )
-    if conv is not None and not telefono and getattr(conv, 'external_contact', None):
-        telefono = conv.external_contact.telefono_efectivo()
-    if conv is not None and not cliente_nombre and getattr(conv, 'external_contact', None):
-        cliente_nombre = (conv.external_contact.display_name or '').strip()
 
-    envio_auto, canal_label, motivo_canal = _estado_envio_conversacion(conv)
-    if not envio_auto and not telefono:
-        return {
-            'error': (
-                f'No hay un chat conectado activo para {cliente_nombre or "ese cliente"} '
-                f'({motivo_canal}) y tampoco tengo su teléfono para abrir WhatsApp. '
-                'Pide el teléfono o busca otro contacto.'
-            ),
-        }
 
-    dest = cliente_nombre or telefono or 'Cliente'
-    filas = [
-        {'id': 'destinatario', 'titulo': 'Destinatario', 'detalle': telefono or 'Chat interno', 'meta': dest},
-        {'id': 'canal', 'titulo': 'Canal de envío', 'detalle': motivo_canal if not envio_auto else 'Envío automático al aprobar', 'meta': canal_label},
-        {'id': 'mensaje', 'titulo': 'Mensaje', 'detalle': mensaje, 'meta': ''},
-    ]
-    propuesta = {
-        'accion': 'mensaje',
-        'caso_id': caso_id,
-        'conversacion_id': conv.id if conv else None,
-        'envio_automatico': envio_auto,
-        'canal_label': canal_label,
-        'motivo_canal': motivo_canal,
-        'destinatario': dest,
-        'telefono': telefono,
-        'texto': mensaje,
-    }
-    if envio_auto:
-        resumen = f'Voy a enviar este mensaje a {dest} por {canal_label}. No he enviado nada todavía: confirma para enviarlo.'
-        etiqueta = f'Sí, enviar por {conv.source_channel.title() if conv else "chat"}'
-    else:
-        resumen = (
-            f'No puedo enviarlo automáticamente ({motivo_canal}). '
-            f'Si confirmas, dejo el aviso anotado y te abro WhatsApp listo para enviárselo a {dest}.'
-        )
-        etiqueta = 'Sí, preparar WhatsApp'
-    confirmacion = {'etiqueta': etiqueta, 'tipo': 'accion'}
-    permiso = {
-        'tipo': 'mensaje',
-        'titulo': f'Permiso requerido: enviar mensaje a {dest}',
-        'accion_etiqueta': etiqueta,
-        'resumen': resumen,
-        'envio_automatico': envio_auto,
-        'canal': canal_label,
-        'detalles': filas,
-    }
-    return propuesta, resumen, filas, confirmacion, permiso
+def proponer_enviar_cotizacion_cliente(
+    taller,
+    user,
+    args: dict[str, Any],
+) -> dict[str, Any] | tuple[dict[str, Any], str, list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
+    from mecanimovilapp.apps.agente_ia.services.agente_dueno_envio import proponer_envio_cliente
+
+    payload = dict(args or {})
+    payload.setdefault('incluir_link_publico', True)
+    payload.setdefault('incluir_pdf', True)
+    return proponer_envio_cliente(
+        taller,
+        user,
+        payload,
+        resolver_conversacion_fn=_resolver_conversacion_cliente,
+    )
 
 
 def proponer_gestionar_caso(
@@ -1517,68 +1537,12 @@ def _ejecutar_servicio(taller, propuesta: dict[str, Any], user) -> dict[str, Any
 
 
 def _ejecutar_mensaje(taller, hilo, propuesta: dict[str, Any], user) -> dict[str, Any]:
-    from mecanimovilapp.apps.agente_ia.models import AgenteDuenoAvisoCliente
-    from mecanimovilapp.apps.chat.models import Conversation, Message
+    from mecanimovilapp.apps.agente_ia.services.agente_dueno_envio import ejecutar_envio_cliente
 
-    dest = propuesta.get('destinatario') or 'el cliente'
-    telefono = propuesta.get('telefono') or ''
-    texto = propuesta.get('texto') or ''
-    caso_id = propuesta.get('caso_id') or ''
-    conv_id = propuesta.get('conversacion_id')
-
-    AgenteDuenoAvisoCliente.objects.create(
-        taller=taller,
-        caso_id=caso_id,
-        destinatario=dest,
-        telefono=telefono,
-        texto=texto,
+    return ejecutar_envio_cliente(
+        taller,
+        hilo,
+        propuesta,
+        user,
+        resolver_conversacion_fn=_resolver_conversacion_cliente,
     )
-
-    conv = (
-        Conversation.objects.select_related('external_contact', 'external_contact__connection').filter(id=conv_id).first()
-        if conv_id else None
-    )
-    envio_auto, canal_label, motivo = _estado_envio_conversacion(conv)
-
-    if conv is not None and envio_auto:
-        message = Message.objects.create(
-            conversation=conv,
-            sender=user,
-            content=texto,
-            direction='outbound',
-            channel_metadata={'enviado_por_agente_dueno': True},
-        )
-        conv.updated_at = timezone.now()
-        conv.save(update_fields=['updated_at'])
-
-        if conv.source_channel != 'APP':
-            try:
-                from mecanimovilapp.apps.omnichannel.tasks import send_meta_message
-                send_meta_message.delay(message.id)
-            except Exception:
-                logger.exception('Agente v2: error encolando send_meta_message para msg=%s', message.id)
-                return {
-                    'titulo': 'Mensaje guardado con aviso',
-                    'resumen': (
-                        f'Guardé el mensaje para {dest}, pero falló el envío automático por {canal_label}. '
-                        'Puedes enviarlo directo por WhatsApp.'
-                    ),
-                    'abrir_whatsapp': {'telefono': telefono, 'texto': texto} if telefono else None,
-                }
-        return {
-            'haciendo': f'Envié el mensaje por {canal_label}',
-            'titulo': 'Mensaje enviado',
-            'resumen': f'Listo: envié el mensaje a {dest} por {canal_label}.',
-            'filas': [{'id': f'msg:{message.id}', 'titulo': dest, 'detalle': texto, 'meta': canal_label}],
-        }
-
-    return {
-        'haciendo': 'Dejé listo el mensaje para WhatsApp',
-        'titulo': 'Listo para enviar por WhatsApp',
-        'resumen': (
-            f'Anoté el mensaje para {dest}. Como {motivo.lower() if motivo else "no hay canal conectado"}, '
-            'abre WhatsApp con el botón para enviarlo.'
-        ),
-        'abrir_whatsapp': {'telefono': telefono, 'texto': texto} if telefono else None,
-        'filas': [{'id': 'mensaje', 'titulo': dest, 'detalle': texto, 'meta': telefono or 'WhatsApp'}],
-    }
