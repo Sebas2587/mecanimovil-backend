@@ -276,3 +276,13 @@ def cierre_consulta_repuesto_task(consulta_id: int) -> dict:
         logger.exception('Cierre consulta repuesto %s', consulta_id)
         return {'ok': False}
 
+
+@shared_task(name='agente_ia.expirar_cotizaciones_estancadas', queue='default')
+def expirar_cotizaciones_estancadas_task() -> dict:
+    from mecanimovilapp.apps.agente_ia.services.agente_dueno_conciliacion import expirar_cotizaciones_estancadas
+
+    try:
+        return expirar_cotizaciones_estancadas()
+    except Exception:
+        logger.exception('Error expirando cotizaciones estancadas')
+        return {'ok': False, 'error': 'internal'}

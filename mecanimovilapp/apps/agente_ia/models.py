@@ -97,6 +97,14 @@ class TallerAgenteConfig(models.Model):
         blank=True,
         help_text='Mapa {alerta_id: iso_timestamp} de alertas proactivas descartadas por el taller.',
     )
+    dias_alerta_conciliacion = models.PositiveSmallIntegerField(
+        default=3,
+        help_text='Días sin movimiento antes de alertar al taller para conciliar una cotización abierta.',
+    )
+    dias_vencimiento_cotizacion = models.PositiveSmallIntegerField(
+        default=15,
+        help_text='Días sin movimiento tras los cuales una cotización abierta pasa a vencida_sin_cierre.',
+    )
     creado_en = models.DateTimeField(auto_now_add=True)
     actualizado_en = models.DateTimeField(auto_now=True)
 
@@ -703,3 +711,84 @@ class AgenteProcedimientoAprendido(models.Model):
 
     def __str__(self):
         return f'{self.taller_id}: {self.nombre} ({self.intencion_clave})'
+
+
+class ConciliacionCotizacion(models.Model):
+    """Trazabilidad de conciliación de cotizaciones gestionadas o cerradas fuera de la app (WhatsApp)."""
+
+    ESTADO_PENDIENTE = 'pendiente'
+    ESTADO_REALIZADO_FUERA_APP = 'realizado_fuera_app'
+    ESTADO_AGENDADO_WHATSAPP = 'agendado_whatsapp'
+    ESTADO_CANCELADO_CLIENTE = 'cancelado_cliente'
+    ESTADO_POSPUESTO = 'pospuesto'
+    ESTADO_VENCIDA_SIN_CIERRE = 'vencida_sin_cierre'
+    ESTADO_CHOICES = [
+        (ESTADO_PENDIENTE, 'Pendiente'),
+        (ESTADO_REALIZADO_FUERA_APP, 'Realizado fuera de la app'),
+        (ESTADO_AGENDADO_WHATSAPP, 'Agendado por WhatsApp'),
+        (ESTADO_CANCELADO_CLIENTE, 'Cancelado / No concretó'),
+        (ESTADO_POSPUESTO, 'Pospuesto'),
+        (ESTADO_VENCIDA_SIN_CIERRE, 'Vencida sin cierre'),
+    ]
+
+    CANAL_APP = 'app'
+    CANAL_WHATSAPP_EXTERNO = 'whatsapp_externo'
+    CANAL_CIERRE_CHOICES = [
+        (CANAL_APP, 'App'),
+        (CANAL_WHATSAPP_EXTERNO, 'WhatsApp externo'),
+    ]
+
+    taller = models.ForeignKey(
+        'usuarios.Taller',
+        on_delete=models.CASCADE,
+        related_name='conciliaciones_cotizacion',
+    )
+    cotizacion = models.OneToOneField(
+        'ordenes.CotizacionCanal',
+        on_delete=models.CASCADE,
+        related_name='conciliacion',
+    )
+    estado = models.CharField(
+        max_length=24,
+        choices=ESTADO_CHOICES,
+        default=ESTADO_PENDIENTE,
+        db_index=True,
+    )
+    pospuesto_hasta = models.DateTimeField(null=True, blank=True, db_index=True)
+    monto_real_clp = models.PositiveIntegerField(null=True, blank=True)
+    motivo_cierre = models.CharField(max_length=255, blank=True, default='')
+    canal_cierre = models.CharField(
+        max_length=24,
+        choices=CANAL_CIERRE_CHOICES,
+        default=CANAL_WHATSAPP_EXTERNO,
+    )
+    cita_creada = models.ForeignKey(
+        'ordenes.CitaAgendaPersonal',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='conciliaciones_cotizacion',
+    )
+    cobro_caja_id = models.CharField(max_length=64, blank=True, default='')
+    conciliada_en = models.DateTimeField(null=True, blank=True)
+    conciliada_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='conciliaciones_cotizacion_realizadas',
+    )
+    creado_en = models.DateTimeField(auto_now_add=True)
+    actualizado_en = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = 'Conciliación de cotización'
+        verbose_name_plural = 'Conciliaciones de cotizaciones'
+        ordering = ['-actualizado_en']
+        indexes = [
+            models.Index(fields=['taller', 'estado'], name='agente_concil_taller_est'),
+            models.Index(fields=['taller', 'pospuesto_hasta'], name='agente_concil_taller_posp'),
+        ]
+
+    def __str__(self):
+        return f'Conciliación Cot#{self.cotizacion_id} ({self.estado})'

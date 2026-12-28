@@ -415,6 +415,67 @@ def descartar_alerta_proactiva(taller, alerta_id: str) -> dict[str, Any]:
     return {'ok': True, 'alerta_id': aid, 'descartada_en': iso_ahora}
 
 
+def _estado_conciliacion(cot) -> str:
+    concil = getattr(cot, 'conciliacion', None)
+    return concil.estado if concil is not None else 'pendiente'
+
+
+def _es_cotizacion_zombie_o_cancelada(cot) -> bool:
+    est_c = _estado_conciliacion(cot)
+    if est_c in ('vencida_sin_cierre', 'cancelado_cliente'):
+        return True
+    return cot.estado in ('expirada', 'cancelada', 'rechazada')
+
+
+def _es_cotizacion_realizada(cot) -> bool:
+    est_c = _estado_conciliacion(cot)
+    if est_c in ('realizado_fuera_app', 'agendado_whatsapp'):
+        return True
+    return cot.estado == 'aceptada'
+
+
+def calcular_metricas_cotizaciones(cotizaciones: list[Any]) -> dict[str, Any]:
+    """Separa explícitamente cotizado, realizado (incl. fuera de app) y vencido_sin_cierre."""
+    total_cotizado = len(cotizaciones)
+    realizado = 0
+    realizado_fuera_app = 0
+    agendado_whatsapp = 0
+    vencido_sin_cierre = 0
+    cancelado = 0
+    abierto = 0
+
+    for c in cotizaciones:
+        est_c = _estado_conciliacion(c)
+        if est_c == 'realizado_fuera_app':
+            realizado += 1
+            realizado_fuera_app += 1
+        elif est_c == 'agendado_whatsapp':
+            realizado += 1
+            agendado_whatsapp += 1
+        elif c.estado == 'aceptada':
+            realizado += 1
+        elif est_c == 'vencida_sin_cierre' or c.estado == 'expirada':
+            vencido_sin_cierre += 1
+        elif est_c == 'cancelado_cliente' or c.estado in ('cancelada', 'rechazada'):
+            cancelado += 1
+        else:
+            abierto += 1
+
+    base_efectiva = max(total_cotizado - vencido_sin_cierre, 0)
+    tasa_cierre_pct = int(round((realizado * 100) / base_efectiva)) if base_efectiva > 0 else 0
+
+    return {
+        'cotizado': total_cotizado,
+        'realizado': realizado,
+        'realizado_fuera_app': realizado_fuera_app,
+        'agendado_whatsapp': agendado_whatsapp,
+        'vencido_sin_cierre': vencido_sin_cierre,
+        'cancelado': cancelado,
+        'abierto': abierto,
+        'tasa_cierre_efectiva_pct': tasa_cierre_pct,
+    }
+
+
 def generar_alertas_proactivas(
     taller,
     *,
@@ -422,6 +483,10 @@ def generar_alertas_proactivas(
     enfoque: str = 'todo',
 ) -> list[dict[str, Any]]:
     """Analiza datos reales del taller en BD y genera alertas accionables con evidencia."""
+    from mecanimovilapp.apps.agente_ia.services.agente_dueno_conciliacion import (
+        expirar_cotizaciones_estancadas,
+        obtener_umbrales_conciliacion,
+    )
     from mecanimovilapp.apps.ordenes.models import (
         CitaAgendaPersonal,
         CotizacionCanal,
@@ -429,9 +494,17 @@ def generar_alertas_proactivas(
     )
     from mecanimovilapp.apps.servicios.models import OfertaServicio
 
+    # Expirar idempotentemente cotizaciones zombis antes de evaluar métricas y alertas
+    try:
+        expirar_cotizaciones_estancadas(taller=taller)
+    except Exception:
+        logger.exception('Error expirando cotizaciones estancadas para taller=%s', getattr(taller, 'id', None))
+
     ahora = timezone.now()
     desde_demanda = ahora - timedelta(days=DIAS_VENTANA_DEMANDA)
     limite_48h = ahora - timedelta(hours=HORAS_SEGUIMIENTO_COTIZACION)
+    dias_alerta_concil, dias_venc_concil = obtener_umbrales_conciliacion(taller)
+    limite_concil = ahora - timedelta(days=dias_alerta_concil)
     hoy = timezone.localdate()
 
     descartadas = set() if incluir_descartadas else _obtener_descartadas_activas(taller)
@@ -439,6 +512,7 @@ def generar_alertas_proactivas(
     # 1) Cargar datos reales del taller (100% acotados a taller=taller)
     cotizaciones = list(
         CotizacionCanal.objects.filter(taller=taller, creado_en__gte=desde_demanda)
+        .select_related('conciliacion')
         .order_by('-creado_en')[:200]
     )
     solicitudes = list(
@@ -482,6 +556,8 @@ def generar_alertas_proactivas(
     cot_precios_por_servicio: dict[str, list[int]] = defaultdict(list)
 
     for c in cotizaciones:
+        if _es_cotizacion_zombie_o_cancelada(c):
+            continue
         ma = (c.vehiculo_marca or '').strip()
         mo = (c.vehiculo_modelo or '').strip()
         if ma and mo:
@@ -523,12 +599,88 @@ def generar_alertas_proactivas(
     enfoque_norm = _norm(enfoque or 'todo')
     quiere_todo = enfoque_norm in ('', 'todo', 'todos', 'general')
 
+    # --- A0) ALERTAS DE CONCILIACIÓN (COTIZACIONES ESTANCADAS >= dias_alerta_conciliacion) ---
+    if quiere_todo or 'conciliacion' in enfoque_norm or 'seguimiento' in enfoque_norm or 'operacion' in enfoque_norm:
+        cots_conciliar = []
+        for c in cotizaciones:
+            if c.estado not in ('enviada', 'borrador'):
+                continue
+            concil = getattr(c, 'conciliacion', None)
+            if concil is not None:
+                if concil.estado in ('realizado_fuera_app', 'agendado_whatsapp', 'cancelado_cliente', 'vencida_sin_cierre'):
+                    continue
+                if concil.estado == 'pospuesto' and concil.pospuesto_hasta and concil.pospuesto_hasta > ahora:
+                    continue
+            if c.actualizado_en <= limite_concil:
+                dias_sin_mov = max(dias_alerta_concil, int((ahora - c.actualizado_en).total_seconds() // 86400))
+                if dias_sin_mov < dias_venc_concil:
+                    cots_conciliar.append((dias_sin_mov, c))
+
+        cots_conciliar.sort(key=lambda item: (-item[0], item[1].actualizado_en))
+        for dias_sin_mov, c in cots_conciliar[:5]:
+            cli = (c.cliente_nombre or 'Cliente').strip()
+            veh = ' '.join(p for p in [c.vehiculo_marca, c.vehiculo_modelo] if p).strip()
+            pat = (c.vehiculo_patente or '').strip().upper()
+            veh_display = f'{veh} ({pat})'.strip() if pat else (veh or 'Vehículo sin detalle')
+            srv = (c.servicio_nombre or 'Servicio cotizado').strip()
+            monto_val = int(round(float(c.total_clp or 0)))
+            alerta_id = f'conciliacion:cotizacion:{c.id}'
+            alertas.append({
+                'id': alerta_id,
+                'categoria': 'conciliacion',
+                'prioridad': 'alta' if dias_sin_mov >= 7 else 'media',
+                'titulo': f'¿Qué pasó con {cli}? ({dias_sin_mov} días sin movimiento)',
+                'resumen': (
+                    f'Cotización #{c.id} de {srv} para {veh_display} por {_clp(monto_val)} '
+                    f'lleva {dias_sin_mov} días abierta. Confirma si se concretó por WhatsApp o si se canceló.'
+                ),
+                'fundamento': (
+                    f'Basado en cotización #{c.id} abierta hace {dias_sin_mov} días '
+                    f'(vence automáticamente a los {dias_venc_concil} días).'
+                ),
+                'datos_evidencia': {
+                    'cotizacion_id': c.id,
+                    'cliente': cli,
+                    'telefono': (c.cliente_telefono or '').strip(),
+                    'vehiculo': veh,
+                    'patente': pat,
+                    'servicio': srv,
+                    'monto_clp': monto_val,
+                    'dias_sin_movimiento': dias_sin_mov,
+                    'dias_vencimiento': dias_venc_concil,
+                    'acciones_conciliacion': [
+                        'realizado_fuera_app',
+                        'agendado_whatsapp',
+                        'cancelado_cliente',
+                        'posponer',
+                    ],
+                },
+                'modelos_compatibles': [],
+                'sistemas_compartidos': [],
+                'accion_sugerida': {
+                    'etiqueta': 'Conciliar en chat',
+                    'prompt': (
+                        f'Conciliemos la cotización #{c.id} de {cli}'
+                        + (f' (patente {pat})' if pat else '')
+                        + f' por {srv}.'
+                    ),
+                },
+            })
+
     # --- A) ALERTAS DE SEGUIMIENTO / OPERACIÓN DEL DÍA A DÍA ---
     if quiere_todo or 'seguimiento' in enfoque_norm or 'operacion' in enfoque_norm:
-        cots_sin_seguimiento = [
-            c for c in cotizaciones
-            if c.estado in ('enviada', 'borrador') and c.actualizado_en <= limite_48h
-        ]
+        cots_sin_seguimiento = []
+        for c in cotizaciones:
+            if c.estado not in ('enviada', 'borrador'):
+                continue
+            concil = getattr(c, 'conciliacion', None)
+            if concil is not None:
+                if concil.estado in ('realizado_fuera_app', 'agendado_whatsapp', 'cancelado_cliente', 'vencida_sin_cierre'):
+                    continue
+                if concil.estado == 'pospuesto' and concil.pospuesto_hasta and concil.pospuesto_hasta > ahora:
+                    continue
+            if limite_concil < c.actualizado_en <= limite_48h:
+                cots_sin_seguimiento.append(c)
         if cots_sin_seguimiento:
             total_monto = sum(int(round(float(c.total_clp or 0))) for c in cots_sin_seguimiento)
             n = len(cots_sin_seguimiento)
@@ -883,7 +1035,15 @@ def analizar_oportunidades_y_compatibilidad(
     enfoque: str = 'todo',
 ) -> dict[str, Any]:
     """Herramienta del agente: analiza oportunidades del taller y compatibilidad de repuestos."""
+    from mecanimovilapp.apps.ordenes.models import CotizacionCanal
+
     alertas = generar_alertas_proactivas(taller, incluir_descartadas=False, enfoque=enfoque)
+    desde_demanda = timezone.now() - timedelta(days=DIAS_VENTANA_DEMANDA)
+    cots_recientes = list(
+        CotizacionCanal.objects.filter(taller=taller, creado_en__gte=desde_demanda)
+        .select_related('conciliacion')[:200]
+    )
+    resumen_metricas = calcular_metricas_cotizaciones(cots_recientes)
     compat_consulta = (
         buscar_compatibilidad_modelo(marca, modelo)
         if (marca or '').strip() and (modelo or '').strip()
@@ -926,6 +1086,7 @@ def analizar_oportunidades_y_compatibilidad(
         'ok': True,
         'total_alertas': len(alertas),
         'alertas': alertas,
+        'resumen_metricas': resumen_metricas,
         'compatibilidad_consultada': compat_consulta,
         'resumen_ejecutivo': resumen_ejecutivo,
         'bloques_ui': bloques_ui,

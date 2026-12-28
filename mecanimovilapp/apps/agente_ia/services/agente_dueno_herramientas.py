@@ -62,6 +62,7 @@ HERRAMIENTAS_LECTURA = {
     'consultar_patente_vehiculo': 'Consulté los datos del vehículo por patente',
     'cotizar_servicio_con_repuestos': 'Calculé la cotización con mano de obra y repuestos reales',
     'analizar_oportunidades_y_compatibilidad': 'Analicé oportunidades del taller y compatibilidad de repuestos',
+    'conciliar_cotizacion_taller': 'Concilié el estado real de una cotización gestionada fuera de la app',
 }
 
 HERRAMIENTAS_PROPUESTA = {
@@ -606,9 +607,64 @@ FUNCTION_DECLARATIONS: list[dict[str, Any]] = [
                 'modelo': {'type': 'STRING', 'description': 'Modelo opcional para consultar compatibilidad de repuestos (ej. Rio).'},
                 'enfoque': {
                     'type': 'STRING',
-                    'description': 'Área de análisis: todo, especializacion, repuestos, precios o seguimiento.',
+                    'description': 'Área de análisis: todo, especializacion, repuestos, precios, seguimiento o conciliacion.',
                 },
             },
+        },
+    },
+    {
+        'name': 'conciliar_cotizacion_taller',
+        'description': (
+            'Localiza una cotización abierta o reciente del taller (por ID, patente, cliente o teléfono) '
+            'y la concilia cuando el proceso siguió fuera de la app por WhatsApp: marca como realizado_fuera_app '
+            '(actualiza historial y caja), agendado_whatsapp (crea cita con fecha y hora), cancelado_cliente '
+            '(la saca del embudo) o posponer (pospone el recordatorio). Devuelve comprobante Verificado en BD.'
+        ),
+        'parameters': {
+            'type': 'OBJECT',
+            'properties': {
+                'accion': {
+                    'type': 'STRING',
+                    'description': 'Acción a registrar: realizado_fuera_app, agendado_whatsapp, cancelado_cliente o posponer.',
+                },
+                'cotizacion_id': {
+                    'type': 'INTEGER',
+                    'description': 'ID numérico de la cotización si ya se conoce (opcional).',
+                },
+                'patente': {
+                    'type': 'STRING',
+                    'description': 'Patente chilena del vehículo para ubicar la cotización (ej. FLPJ29).',
+                },
+                'cliente': {
+                    'type': 'STRING',
+                    'description': 'Nombre del cliente para ubicar la cotización (opcional).',
+                },
+                'telefono': {
+                    'type': 'STRING',
+                    'description': 'Teléfono del cliente para ubicar la cotización (opcional).',
+                },
+                'monto_real_clp': {
+                    'type': 'INTEGER',
+                    'description': 'Monto real cobrado en CLP cuando accion=realizado_fuera_app (opcional; si falta usa total cotizado).',
+                },
+                'fecha_cita': {
+                    'type': 'STRING',
+                    'description': 'Fecha acordada YYYY-MM-DD cuando accion=agendado_whatsapp.',
+                },
+                'hora_cita': {
+                    'type': 'STRING',
+                    'description': 'Hora acordada HH:MM cuando accion=agendado_whatsapp.',
+                },
+                'motivo': {
+                    'type': 'STRING',
+                    'description': 'Motivo breve de cierre, cancelación o nota de WhatsApp (opcional).',
+                },
+                'dias_posponer': {
+                    'type': 'INTEGER',
+                    'description': 'Días para posponer el recordatorio cuando accion=posponer (default 5).',
+                },
+            },
+            'required': ['accion'],
         },
     },
 ]
@@ -2094,4 +2150,8 @@ from mecanimovilapp.apps.agente_ia.services.agente_dueno_patente_cotizador impor
 
 from mecanimovilapp.apps.agente_ia.services.agente_dueno_proactivo import (  # noqa: E402, F401
     analizar_oportunidades_y_compatibilidad,
+)
+
+from mecanimovilapp.apps.agente_ia.services.agente_dueno_conciliacion import (  # noqa: E402, F401
+    conciliar_cotizacion_taller,
 )

@@ -185,6 +185,11 @@ app.conf.beat_schedule = {
         'schedule': crontab(minute=0, hour='*/6'),
         'options': {'queue': 'default'},
     },
+    'agente-ia-expirar-cotizaciones-estancadas': {
+        'task': 'agente_ia.expirar_cotizaciones_estancadas',
+        'schedule': crontab(hour=4, minute=15),
+        'options': {'queue': 'default'},
+    },
 }
 
 @app.task(bind=True)
