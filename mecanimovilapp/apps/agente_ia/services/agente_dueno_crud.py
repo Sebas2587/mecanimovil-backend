@@ -147,6 +147,42 @@ def listar_cotizaciones_taller(
     return {'total': len(items), 'cotizaciones': items}
 
 
+def normalizar_repuestos_para_bd(repuestos_raw: list[Any]) -> list[dict[str, Any]]:
+    """Normaliza repuestos al esquema único de CotizacionCanal para 100% consistencia y sin re-búsqueda al abrir."""
+    items: list[dict[str, Any]] = []
+    for idx, r in enumerate(repuestos_raw or []):
+        if not isinstance(r, dict):
+            continue
+        nombre = str(r.get('nombre') or r.get('descripcion') or '').strip()
+        if not nombre:
+            continue
+        cantidad = max(1, _entero(r.get('cantidad') or 1))
+        precio_unit = _entero(r.get('precio_unitario_clp') or r.get('precio_clp') or r.get('precio') or 0)
+        subtotal = _entero(r.get('subtotal_clp') or (precio_unit * cantidad))
+        if precio_unit <= 0 and subtotal > 0:
+            precio_unit = max(1, round(subtotal / cantidad))
+        tienda = str(r.get('tienda') or r.get('proveedor') or '').strip()
+        url_ref = str(r.get('url_referencia') or r.get('url') or '').strip()
+        fuente = str(r.get('fuente_marketplace') or r.get('fuente') or ('tienda' if tienda else 'agente_ia')).strip()
+        item_id = str(r.get('id') or f'rep-agente-{idx + 1}').strip()[:60]
+        items.append({
+            'id': item_id,
+            'nombre': nombre[:180],
+            'cantidad': cantidad,
+            'precio_unitario_clp': precio_unit,
+            'subtotal_clp': subtotal,
+            'tienda': tienda[:120],
+            'url': url_ref[:500],
+            'url_referencia': url_ref[:500],
+            'fuente': fuente[:80],
+            'fuente_marketplace': fuente[:80],
+            'certeza': 'confirmado' if precio_unit > 0 else str(r.get('certeza') or 'asumido'),
+            'disponibilidad': str(r.get('disponibilidad') or 'en_stock'),
+            'creado_por_agente': True,
+        })
+    return items
+
+
 def proponer_cotizacion(taller, user, args: dict[str, Any]):
     from mecanimovilapp.apps.ordenes.models import CotizacionCanal
 
@@ -241,7 +277,12 @@ def proponer_cotizacion(taller, user, args: dict[str, Any]):
                 repuestos_lista = parsed_rep
         except Exception:
             repuestos_lista = []
-    total_mostrar = total_explicito if total_explicito > 0 else _entero((mo + rep) * 1.19) if (mo + rep) > 0 else 0
+    repuestos_lista = normalizar_repuestos_para_bd(repuestos_lista)
+    if rep <= 0 and repuestos_lista:
+        rep = sum(_entero(r.get('subtotal_clp')) for r in repuestos_lista)
+    subtotal_neto = mo + rep
+    iva_calc = round(subtotal_neto * 0.19) if subtotal_neto > 0 else 0
+    total_mostrar = total_explicito if total_explicito > 0 else (subtotal_neto + iva_calc) if subtotal_neto > 0 else 0
     cliente_nombre = str(args.get('cliente_nombre') or 'Cliente').strip()
     datos = {
         'cliente_nombre': cliente_nombre,
@@ -289,7 +330,29 @@ def ejecutar_cotizacion(taller, hilo, propuesta: dict[str, Any], user) -> dict[s
 
     accion = propuesta.get('accion')
     if accion == 'cotizacion_crear':
+        from django.utils import timezone as dj_timezone
+        from mecanimovilapp.apps.agente_ia.services.agente_dueno_bloques import bloque_cotizacion_desde_modelo
+
         datos = propuesta.get('datos') or {}
+        servicio_txt = str(datos.get('servicio_nombre') or 'Servicio').strip()
+        repuestos_norm = normalizar_repuestos_para_bd(datos.get('repuestos') if isinstance(datos.get('repuestos'), list) else [])
+        mo_int = _entero(datos.get('mano_obra_clp'))
+        rep_int = _entero(datos.get('costo_repuestos_clp'))
+        if rep_int <= 0 and repuestos_norm:
+            rep_int = sum(_entero(r.get('subtotal_clp')) for r in repuestos_norm)
+        subtotal_neto = mo_int + rep_int
+        total_int = _entero(datos.get('total_clp'))
+        if total_int <= 0 and subtotal_neto > 0:
+            total_int = subtotal_neto + round(subtotal_neto * 0.19)
+        servicios_lineas = [{'id': 'mo-1', 'nombre': servicio_txt, 'monto_clp': mo_int}] if mo_int > 0 else []
+        meta_creada = {
+            'origen': 'agente_ia',
+            'origen_chat_dueno': True,
+            'creada_por_agente_dueno': True,
+            'busqueda_web_estado': 'ok',
+            'busqueda_web_en': dj_timezone.now().isoformat(),
+            'servicios_lineas': servicios_lineas,
+        }
         with transaction.atomic():
             cot = CotizacionCanal.objects.create(
                 taller=taller,
@@ -305,21 +368,24 @@ def ejecutar_cotizacion(taller, hilo, propuesta: dict[str, Any], user) -> dict[s
                 vehiculo_cilindraje=datos.get('vehiculo_cilindraje') or '',
                 vehiculo_vin=datos.get('vehiculo_vin') or '',
                 tipo_motor=datos.get('tipo_motor') or '',
-                servicio_nombre=datos.get('servicio_nombre') or 'Servicio',
+                servicio_nombre=servicio_txt,
                 descripcion_problema=datos.get('descripcion_problema') or '',
-                repuestos=datos.get('repuestos') if isinstance(datos.get('repuestos'), list) else [],
-                mano_obra_clp=Decimal(_entero(datos.get('mano_obra_clp'))),
-                costo_repuestos_clp=Decimal(_entero(datos.get('costo_repuestos_clp'))),
-                total_clp=Decimal(_entero(datos.get('total_clp') or (_entero(datos.get('mano_obra_clp')) + _entero(datos.get('costo_repuestos_clp'))))),
+                repuestos=repuestos_norm,
+                mano_obra_clp=Decimal(mo_int),
+                costo_repuestos_clp=Decimal(rep_int),
+                total_clp=Decimal(total_int),
                 estado=datos.get('estado') or 'borrador',
+                metadata=meta_creada,
             )
             try:
                 from mecanimovilapp.apps.ordenes.services.cotizacion_publica import (
+                    asegurar_numero_publico,
                     asegurar_token_cotizacion,
                     construir_url_pdf_cotizacion,
                     construir_url_publica_cotizacion,
                 )
                 asegurar_token_cotizacion(cot)
+                asegurar_numero_publico(cot)
                 link_pub = construir_url_publica_cotizacion(cot.token) if cot.token else ''
                 pdf_u = construir_url_pdf_cotizacion(cot.token) if cot.token else ''
             except Exception:
@@ -327,7 +393,15 @@ def ejecutar_cotizacion(taller, hilo, propuesta: dict[str, Any], user) -> dict[s
                 pdf_u = ''
         verificada = CotizacionCanal.objects.filter(taller=taller, id=cot.id).first()
         ok_bd = verificada is not None
-        total = _total_cotizacion(verificada or cot)
+        cot_final = verificada or cot
+        total = _total_cotizacion(cot_final)
+        card_cotizacion = bloque_cotizacion_desde_modelo(
+            cot_final,
+            verificado_en_bd=ok_bd,
+            link_publico=link_pub,
+            pdf_url=pdf_u,
+            expandido_por_defecto=True,
+        )
         comp = registrar_accion_verificada(
             taller, hilo, user,
             tipo_accion='crear', entidad='cotizacion', entidad_id=cot.id,
@@ -335,18 +409,24 @@ def ejecutar_cotizacion(taller, hilo, propuesta: dict[str, Any], user) -> dict[s
             resumen=f'Creé la cotización #{cot.id} de «{cot.servicio_nombre}» para {cot.cliente_nombre} ({_clp(total)}).',
             antes={}, despues={'servicio': cot.servicio_nombre, 'cliente': cot.cliente_nombre, 'total': _clp(total), 'estado': cot.estado},
             verificado_en_bd=ok_bd,
-            evidencia_verificacion=f'Registro CotizacionCanal id={cot.id} confirmado en BD (estado={verificada.estado if verificada else "desconocido"}).',
+            evidencia_verificacion=f'Registro CotizacionCanal id={cot.id} confirmado en BD (estado={cot_final.estado}).',
         )
         return {
             'haciendo': 'Creé y verifiqué la cotización en BD',
             'titulo': comp['titulo'],
             'resumen': comp['resumen'],
-            'filas': [{'id': f'cot:{cot.id}', 'titulo': f'#{cot.id} · {cot.servicio_nombre}', 'detalle': cot.cliente_nombre, 'meta': _clp(total)}],
+            'filas': [],
             'comprobante': comp,
-            'bloques_ui': [comp],
+            'cotizacion': card_cotizacion,
+            'bloques_ui': [card_cotizacion, comp],
             'link_publico': link_pub or None,
             'pdf_url': pdf_u or None,
-            'enlace': {'cotizacion_id': cot.id, 'titulo': f'Cotización #{cot.id}', 'es_borrador': cot.estado == 'borrador'},
+            'enlace': {
+                'cotizacion_id': cot.id,
+                'titulo': f'Cotización #{cot.id}',
+                'es_borrador': cot.estado == 'borrador',
+                'busqueda_pendiente': False,
+            },
         }
 
     cot = CotizacionCanal.objects.filter(taller=taller, id=propuesta.get('cotizacion_id')).first()
@@ -449,13 +529,22 @@ def ejecutar_cotizacion(taller, hilo, propuesta: dict[str, Any], user) -> dict[s
             antes=antes, despues=despues, verificado_en_bd=ref is not None,
             evidencia_verificacion=f'Confirmado en BD: CotizacionCanal id={cot.id} actualizada (total={despues["total"]}, estado={despues["estado"]}).',
         )
+        from mecanimovilapp.apps.agente_ia.services.agente_dueno_bloques import bloque_cotizacion_desde_modelo
+        card_editada = bloque_cotizacion_desde_modelo(ref or cot, verificado_en_bd=ref is not None, expandido_por_defecto=True)
         return {
             'haciendo': 'Actualicé y verifiqué la cotización en BD',
             'titulo': comp['titulo'],
             'resumen': comp['resumen'],
-            'filas': [{'id': f'cot:{cot.id}', 'titulo': f'#{cot.id} · {despues["servicio"]}', 'detalle': despues['cliente'], 'meta': despues['total']}],
+            'filas': [],
             'comprobante': comp,
-            'bloques_ui': [comp],
+            'cotizacion': card_editada,
+            'bloques_ui': [card_editada, comp],
+            'enlace': {
+                'cotizacion_id': cot.id,
+                'titulo': f'Cotización #{cot.id}',
+                'es_borrador': (ref or cot).estado == 'borrador',
+                'busqueda_pendiente': False,
+            },
         }
 
     return {'titulo': 'Sin cambios', 'resumen': 'Acción de cotización no reconocida.'}

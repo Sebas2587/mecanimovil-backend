@@ -375,8 +375,9 @@ def _crear_borrador(taller, user, slots: dict):
         tokens_salida=resultado.get('tokens_salida') or 0,
         modelo_ia=str(resultado.get('modelo') or '')[:80],
         metadata={
-            'origen': 'respaldo' if resultado.get('respaldo_sin_gemini') else 'ia',
+            'origen': 'agente_ia',
             'origen_chat_dueno': True,
+            'creada_por_agente_dueno': True,
             'respaldo_sin_gemini': bool(resultado.get('respaldo_sin_gemini')),
             'vehiculo_color': str(veh.get('color') or '')[:40],
             'vehiculo_motor': str(veh.get('motor') or '')[:80],

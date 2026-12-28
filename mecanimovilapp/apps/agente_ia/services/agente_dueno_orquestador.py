@@ -19,7 +19,10 @@ from typing import Any
 
 from django.utils import timezone
 
-from mecanimovilapp.apps.agente_ia.services.agente_dueno_bloques import bloque_orquestacion
+from mecanimovilapp.apps.agente_ia.services.agente_dueno_bloques import (
+    bloque_orquestacion,
+    bloque_preguntas_aclaratorias,
+)
 from mecanimovilapp.apps.agente_ia.services.agente_dueno_especialistas import (
     ESPECIALISTAS,
     declaraciones_para_agentes,
@@ -509,6 +512,126 @@ def _ejecutar_bucle_especialistas(
     ), None
 
 
+
+_COTIZAR_IGUAL_RE = re.compile(
+    r'\b(cotiza\s+igual|con\s+lo\s+que\s+tienes|hazla\s+igual|estima\s+igual|sin\s+preguntar|arma\s+igual|igual\s+nom[aá]s)\b',
+    re.IGNORECASE,
+)
+_VEHICULO_MENCION_RE = re.compile(
+    r'\b(19[89]\d|20[0-2]\d)\b|\b(toyota|chevrolet|hyundai|kia|suzuki|nissan|mazda|peugeot|ford|volkswagen|vw|honda|mitsubishi|subaru|chery|mg|jac|renault|fiat|citroen|jeep|bmw|mercedes|audi|volvo|ssangyong|maxus|great\s+wall|haval|changan|byd|opel|seat|skoda|ram|dodge|gmc|isuzu|mahindra)\b',
+    re.IGNORECASE,
+)
+_SOLO_DIAGNOSTICO_RE = re.compile(
+    r'\b(diagnostico|escaneo|scanner|alineacion|balanceo|revision\s+general|inspeccion|lavado|regulacion)\b',
+    re.IGNORECASE,
+)
+_ALCANCE_REPUESTOS_RE = re.compile(
+    r'\b(con\s+repuestos?|sin\s+repuestos?|solo\s+mano\s+de\s+obra|mano\s+de\s+obra\s+sola|cliente\s+trae|trae\s+(?:los\s+)?repuestos?|incluy\w*\s+repuestos?|repuestos?\s+incluidos?|mas\s+repuestos?|\+\s*repuestos?)\b',
+    re.IGNORECASE,
+)
+
+
+def detectar_datos_faltantes_cotizacion(
+    texto: str,
+    entidades: dict[str, Any],
+    vehiculo_resuelto: dict[str, Any] | None = None,
+    previos: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """
+    Detecta de 1 a 3 vacíos críticos antes de cotizar para afinar precisión.
+    - No estorba si el dueño ya entregó vehículo + servicio claro + alcance de repuestos.
+    - Respeta "cotiza igual / con lo que tienes" sin bloquear.
+    """
+    raw = (texto or '').strip()
+    if _COTIZAR_IGUAL_RE.search(plano(raw)):
+        return []
+
+    contexto_dueno = ' '.join(
+        str(m.get('texto') or '')
+        for m in (previos or [])[-4:]
+        if isinstance(m, dict) and m.get('rol') == 'dueno'
+    )
+    combinado = f'{contexto_dueno} {raw}'.strip()
+    p_comb = plano(combinado)
+
+    preguntas: list[dict[str, Any]] = []
+
+    # 1. Vehículo sin identificar (sin patente resuelta ni marca/modelo/año)
+    veh_ok = bool((vehiculo_resuelto or {}).get('encontrado'))
+    tiene_patente = bool(entidades.get('patente') or detectar_patente_en_texto(combinado))
+    tiene_vehiculo_texto = bool(_VEHICULO_MENCION_RE.search(combinado))
+    if not veh_ok and not tiene_patente and not tiene_vehiculo_texto:
+        preguntas.append({
+            'id': 'vehiculo',
+            'campo': 'vehiculo',
+            'pregunta': '¿Cuál es la patente o la marca, modelo, año y motor del vehículo?',
+            'opciones': [
+                {'etiqueta': 'Cotiza igual con lo que tienes', 'envia': f'{raw}. Cotiza igual con lo que tienes'},
+            ],
+        })
+
+    # 2. Servicio faltante o con ambigüedad crítica (pastillas != balatas; kit != bomba/cilindro)
+    servicio_detectado = str(entidades.get('servicio') or '').strip()
+    menciona_frenos = bool(re.search(r'\bfrenos?\b', p_comb))
+    especifica_frenos = bool(re.search(r'\b(pastillas?|balatas?|discos?|rectific\w*|liquido|caliper|tambor|delanter\w*|traser\w*)\b', p_comb))
+    menciona_embrague = bool(re.search(r'\bembrague\b', p_comb))
+    especifica_embrague = bool(re.search(r'\b(kit|bomba|cilindro|bombin|prensa|volante|disco\s+de\s+embrague|rodamiento)\b', p_comb))
+
+    if menciona_frenos and not especifica_frenos:
+        preguntas.append({
+            'id': 'alcance_frenos',
+            'campo': 'servicio',
+            'pregunta': 'En frenos, ¿qué trabajo exacto necesitas cotizar? (pastillas y balatas son repuestos distintos)',
+            'opciones': [
+                {'etiqueta': 'Pastillas delanteras', 'envia': 'Pastillas de freno delanteras con repuestos'},
+                {'etiqueta': 'Pastillas traseras', 'envia': 'Pastillas de freno traseras con repuestos'},
+                {'etiqueta': 'Balatas traseras', 'envia': 'Cambio de balatas traseras con repuestos'},
+                {'etiqueta': 'Revisión de frenos', 'envia': 'Revisión completa de frenos (solo mano de obra)'},
+            ],
+        })
+    elif menciona_embrague and not especifica_embrague:
+        preguntas.append({
+            'id': 'alcance_embrague',
+            'campo': 'servicio',
+            'pregunta': 'En embrague, ¿cotizamos kit completo o un componente puntual (bomba / cilindro)?',
+            'opciones': [
+                {'etiqueta': 'Kit completo de embrague', 'envia': 'Cambio de kit completo de embrague con repuestos'},
+                {'etiqueta': 'Bomba de embrague', 'envia': 'Cambio de bomba de embrague con repuestos'},
+                {'etiqueta': 'Cilindro / bombín', 'envia': 'Cambio de cilindro esclavo de embrague con repuestos'},
+            ],
+        })
+    elif not servicio_detectado and not re.search(
+        r'\b(aceite|filtro|mantencion|mantenimiento|correa|distribucion|amortiguador|bujia|bateria|alternador|arranque|radiador|termostato|suspension|bandeja|rotula|terminal|homocinetica|rodamiento|scanner|diagnostico|alineacion|balanceo|frenos?|pastillas?|balatas?|embrague|afinamiento|aire\s+acondicionado|escape|inyector|turbo|culata|empaquetadura)\b',
+        p_comb,
+    ):
+        preguntas.append({
+            'id': 'servicio',
+            'campo': 'servicio',
+            'pregunta': '¿Qué servicio o síntoma específico quieres cotizar?',
+            'opciones': [
+                {'etiqueta': 'Mantención / aceite y filtros', 'envia': 'Mantención con cambio de aceite y filtros con repuestos'},
+                {'etiqueta': 'Frenos (pastillas)', 'envia': 'Cambio de pastillas de freno delanteras con repuestos'},
+                {'etiqueta': 'Diagnóstico / scanner', 'envia': 'Diagnóstico automotriz con scanner (solo mano de obra)'},
+            ],
+        })
+
+    # 3. Alcance de repuestos (solo si es servicio que usa repuestos y no se indicó)
+    es_solo_diag = bool(_SOLO_DIAGNOSTICO_RE.search(p_comb))
+    alcance_definido = bool(_ALCANCE_REPUESTOS_RE.search(p_comb))
+    if not es_solo_diag and not alcance_definido and not (menciona_frenos and not especifica_frenos) and not (menciona_embrague and not especifica_embrague):
+        preguntas.append({
+            'id': 'repuestos',
+            'campo': 'repuestos',
+            'pregunta': '¿La cotización incluye los repuestos del taller o solo mano de obra (el cliente trae los repuestos)?',
+            'opciones': [
+                {'etiqueta': 'Con repuestos del taller', 'envia': 'Con repuestos del taller'},
+                {'etiqueta': 'Solo mano de obra', 'envia': 'Solo mano de obra, el cliente trae los repuestos'},
+            ],
+        })
+
+    return preguntas[:3]
+
+
 def _evaluar_turno_critico(estado: EstadoOrquestacion, turno: dict[str, Any]) -> tuple[bool, list[str], str | None]:
     """
     Fase 5 — Evaluador / Crítico: revisa criterios objetivos de éxito antes de entregar.
@@ -516,6 +639,8 @@ def _evaluar_turno_critico(estado: EstadoOrquestacion, turno: dict[str, Any]) ->
     """
     observaciones: list[str] = []
     resumen = str(turno.get('resumen') or '')
+    if turno.get('preguntas_aclaratorias'):
+        return True, observaciones, None
     ent = estado.entidades
 
     # Criterio 1: Dio patente y pidió marca/modelo/año sin consultar patente
@@ -676,22 +801,83 @@ def _registrar_autoaprendizaje(estado: EstadoOrquestacion, turno: dict[str, Any]
 def orquestar_turno_dueno(sesion) -> tuple[dict[str, Any] | None, str | None]:
     """Ejecuta las 6 fases completas de orquestación multi-agente para un turno del dueño."""
     estado = EstadoOrquestacion(sesion=sesion)
+    progreso = getattr(sesion, 'progreso', None)
 
     # Fase 1: Recepción y desambiguación (Router)
+    if progreso is not None:
+        progreso.avanzar('fase_1', 'Analizando solicitud y detectando intención', porcentaje=18)
     fase_1_recepcion_router(estado)
 
     # Fase 2: Planificación y descomposición (Planner + consulta de aprendizajes)
+    if progreso is not None:
+        progreso.avanzar('fase_2', 'Planificando pasos y revisando historial del taller', porcentaje=30)
     fase_2_planificacion(estado)
 
     # Fase 3 y 4: Asignación, enrutamiento y ejecución con estado compartido
     estado.fases_completadas.append('3. Asignación a especialistas')
     if 'captura' in estado.agentes_asignados:
+        if progreso is not None:
+            progreso.avanzar('fase_3', 'Consultando patente, vehículo y cliente', porcentaje=45)
         _ejecutar_captura_deterministica(estado)
 
+    # Preguntas aclaratorias antes de cotizar si faltan datos críticos reales
+    if estado.intencion in ('cotizacion', 'cotizacion_con_repuestos'):
+        preguntas = detectar_datos_faltantes_cotizacion(
+            sesion.texto,
+            estado.entidades,
+            estado.vehiculo_resuelto,
+            sesion.previos,
+        )
+        if preguntas:
+            if progreso is not None:
+                progreso.avanzar('aclaracion', 'Preparando preguntas rápidas para afinar la cotización', porcentaje=85)
+            estado.registrar_agente('cotizaciones', 'Detectó datos clave faltantes para afinar la cotización')
+            estado.fases_completadas.append('4. Preguntas aclaratorias para afinar cotización')
+            card_preguntas = bloque_preguntas_aclaratorias(
+                preguntas,
+                titulo='Para afinar tu cotización',
+                contexto='Responde tocando una opción o escribiendo el detalle, o pídeme que cotice igual con lo que tengo.',
+            )
+            bloques_aclaracion = list(sesion.bloques_ui) + [card_preguntas]
+            chips_rapidos: list[str] = []
+            for q in preguntas:
+                for op in (q.get('opciones') or [])[:2]:
+                    et = str(op.get('envia') or op.get('etiqueta') or '').strip()
+                    if et and et not in chips_rapidos:
+                        chips_rapidos.append(et)
+            if 'Cotiza igual con lo que tienes' not in chips_rapidos:
+                chips_rapidos.append('Cotiza igual con lo que tienes')
+            resumen_preg = 'Antes de armar la cotización, ayúdame a confirmar estos datos para que los precios queden exactos:'
+            card_orq = bloque_orquestacion(
+                intencion=estado.intencion,
+                fases_completadas=estado.fases_completadas,
+                agentes=estado.agentes_participantes,
+                evaluador={'aprobado': True, 'ciclos': 1, 'observaciones': []},
+                aprendizaje=None,
+            )
+            turno_aclaracion = {
+                'haciendo': 'Necesito afinar algunos datos',
+                'titulo': 'Para afinar tu cotización',
+                'resumen': resumen_preg,
+                'filas': [],
+                'pasos': list(sesion.pasos),
+                'bloques_ui': bloques_aclaracion,
+                'preguntas_aclaratorias': preguntas,
+                'opciones': chips_rapidos[:5],
+                'orquestacion': card_orq,
+                'traza_fases': list(estado.fases_completadas),
+                'accion_pendiente': {},
+            }
+            return turno_aclaracion, None
+
+    if progreso is not None:
+        progreso.avanzar('fase_4', 'Cotizando repuestos, mano de obra y ofertas del taller', porcentaje=62)
     turno, error = _ejecutar_bucle_especialistas(estado)
     if turno is None:
         return None, error
     estado.fases_completadas.append('4. Ejecución con estado compartido')
+    if progreso is not None:
+        progreso.avanzar('fase_5', 'Validando precios, ítems y consistencia', porcentaje=84)
 
     # Fase 5: Validación y autorreflexión (Agente Evaluador / Crítico, máx. 2 ciclos)
     observaciones_totales: list[str] = []
@@ -750,6 +936,9 @@ def orquestar_turno_dueno(sesion) -> tuple[dict[str, Any] | None, str | None]:
         evaluador=estado.evaluador_resultado,
         aprendizaje=estado.aprendizaje_guardado,
     )
+    if progreso is not None:
+        progreso.avanzar('fase_6', 'Armando tarjeta y resumen final', porcentaje=95)
     turno['bloques_ui'] = bloques
     turno['orquestacion'] = card_orq
+    turno['traza_fases'] = list(estado.fases_completadas)
     return turno, None
