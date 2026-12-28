@@ -22,6 +22,7 @@ from mecanimovilapp.apps.agente_ia.services.agente_dueno_herramientas import (
     FUNCTION_DECLARATIONS,
     HERRAMIENTAS_LECTURA,
     HERRAMIENTAS_PROPUESTA,
+    analizar_oportunidades_y_compatibilidad,
     buscar_catalogo_servicios,
     buscar_clientes,
     buscar_precios_mercado,
@@ -120,6 +121,16 @@ class _SesionV2:
         """Ejecuta una herramienta. Devuelve (resultado_para_llm, turno_final_si_hay_permiso)."""
         if nombre == 'consultar_patente_vehiculo':
             res = consultar_patente_vehiculo(self.taller, self.user, str(args.get('patente') or ''))
+            return self._registrar_lectura(nombre, res), None
+
+        if nombre == 'analizar_oportunidades_y_compatibilidad':
+            res = analizar_oportunidades_y_compatibilidad(
+                self.taller,
+                self.user,
+                marca=str(args.get('marca') or ''),
+                modelo=str(args.get('modelo') or ''),
+                enfoque=str(args.get('enfoque') or 'todo'),
+            )
             return self._registrar_lectura(nombre, res), None
 
         if nombre == 'cotizar_servicio_con_repuestos':

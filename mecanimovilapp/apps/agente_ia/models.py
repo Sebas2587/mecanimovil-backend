@@ -92,6 +92,11 @@ class TallerAgenteConfig(models.Model):
             'de repuestos del taller. Apagado, solo sale si el taller lo pide.'
         ),
     )
+    alertas_proactivas_descartadas = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text='Mapa {alerta_id: iso_timestamp} de alertas proactivas descartadas por el taller.',
+    )
     creado_en = models.DateTimeField(auto_now_add=True)
     actualizado_en = models.DateTimeField(auto_now=True)
 

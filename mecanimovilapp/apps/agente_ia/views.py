@@ -600,3 +600,36 @@ class AgenteIaViewSet(viewsets.ViewSet):
             return Response({'detail': 'Aprendizaje no encontrado en este taller.'}, status=status.HTTP_404_NOT_FOUND)
         proc.delete()
         return Response({'ok': True, 'eliminado_id': int(aprendizaje_id)})
+
+    @action(detail=False, methods=['get'], url_path='dueno/alertas')
+    def dueno_alertas(self, request):
+        from django.utils import timezone
+        from mecanimovilapp.apps.agente_ia.services.agente_dueno_proactivo import generar_alertas_proactivas
+
+        taller = self._taller(request)
+        enfoque = str(request.query_params.get('enfoque') or 'todo').strip()
+        alertas = generar_alertas_proactivas(taller, incluir_descartadas=False, enfoque=enfoque)
+        return Response({
+            'total': len(alertas),
+            'alertas': alertas,
+            'generada_en': timezone.now().isoformat(),
+        })
+
+    @action(detail=False, methods=['post'], url_path='dueno/alertas/descartar')
+    def dueno_alertas_descartar(self, request):
+        from mecanimovilapp.apps.agente_ia.services.agente_dueno_proactivo import descartar_alerta_proactiva
+
+        taller = self._taller(request)
+        alerta_id = str(request.data.get('alerta_id') or '').strip()
+        if not alerta_id:
+            return Response(
+                {'detail': 'Debes indicar alerta_id para descartar la alerta.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        resultado = descartar_alerta_proactiva(taller, alerta_id)
+        if not resultado.get('ok'):
+            return Response(
+                {'detail': resultado.get('error') or 'No se pudo descartar la alerta.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(resultado)

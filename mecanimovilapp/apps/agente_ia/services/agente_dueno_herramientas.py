@@ -61,6 +61,7 @@ HERRAMIENTAS_LECTURA = {
     'consultar_entidad_taller': 'Inspeccioné los datos del taller en la base de datos',
     'consultar_patente_vehiculo': 'Consulté los datos del vehículo por patente',
     'cotizar_servicio_con_repuestos': 'Calculé la cotización con mano de obra y repuestos reales',
+    'analizar_oportunidades_y_compatibilidad': 'Analicé oportunidades del taller y compatibilidad de repuestos',
 }
 
 HERRAMIENTAS_PROPUESTA = {
@@ -589,6 +590,25 @@ FUNCTION_DECLARATIONS: list[dict[str, Any]] = [
                 'cliente_telefono': {'type': 'STRING', 'description': 'Teléfono del cliente (opcional).'},
             },
             'required': ['servicio_nombre'],
+        },
+    },
+    {
+        'name': 'analizar_oportunidades_y_compatibilidad',
+        'description': (
+            'Analiza la operación real del taller en BD (cotizaciones, órdenes, citas y ofertas activas/pausadas) '
+            'para detectar oportunidades de especialización, servicios demandados sin oferta, precios desactualizados, '
+            'cotizaciones sin seguimiento y qué marcas/modelos comparten los mismos repuestos y plataforma automotriz.'
+        ),
+        'parameters': {
+            'type': 'OBJECT',
+            'properties': {
+                'marca': {'type': 'STRING', 'description': 'Marca opcional para consultar modelos y repuestos compatibles (ej. Kia).'},
+                'modelo': {'type': 'STRING', 'description': 'Modelo opcional para consultar compatibilidad de repuestos (ej. Rio).'},
+                'enfoque': {
+                    'type': 'STRING',
+                    'description': 'Área de análisis: todo, especializacion, repuestos, precios o seguimiento.',
+                },
+            },
         },
     },
 ]
@@ -2070,4 +2090,8 @@ from mecanimovilapp.apps.agente_ia.services.agente_dueno_crud import (  # noqa: 
 from mecanimovilapp.apps.agente_ia.services.agente_dueno_patente_cotizador import (  # noqa: E402, F401
     consultar_patente_vehiculo,
     cotizar_servicio_con_repuestos,
+)
+
+from mecanimovilapp.apps.agente_ia.services.agente_dueno_proactivo import (  # noqa: E402, F401
+    analizar_oportunidades_y_compatibilidad,
 )
