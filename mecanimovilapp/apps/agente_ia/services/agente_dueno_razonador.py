@@ -17,6 +17,7 @@ from typing import Any
 
 from django.utils import timezone
 
+from mecanimovilapp.apps.agente_ia.services.agente_dueno_bloques import bloques_desde_lectura
 from mecanimovilapp.apps.agente_ia.services.agente_dueno_herramientas import (
     FUNCTION_DECLARATIONS,
     HERRAMIENTAS_LECTURA,
@@ -27,12 +28,14 @@ from mecanimovilapp.apps.agente_ia.services.agente_dueno_herramientas import (
     buscar_vehiculo,
     cifras_de,
     consultar_caja_taller,
+    consultar_entidad_taller,
     consultar_operacion_taller,
     ejecutar_propuesta,
     entero,
     guardar_regla_operativa,
     leer_memoria_taller,
     leer_reglas_taller,
+    listar_cotizaciones_taller,
     listar_y_clasificar_servicios,
     montos_en,
     plano,
@@ -41,7 +44,12 @@ from mecanimovilapp.apps.agente_ia.services.agente_dueno_herramientas import (
     proponer_enviar_mensaje_cliente,
     proponer_estado_orden,
     proponer_gestionar_caso,
+    proponer_accion_taller,
+    proponer_cliente,
+    proponer_cotizacion,
+    proponer_orden,
     proponer_servicio,
+    proponer_vehiculo,
     servicios_pendientes_cliente,
 )
 
@@ -49,7 +57,7 @@ logger = logging.getLogger(__name__)
 
 MOTOR = 'razonamiento_v2'
 PROPUESTA = 'propuesta_agente'
-_MAX_PASOS = 10
+_MAX_PASOS = 12
 _MAX_HISTORIAL = 24
 
 _SI = re.compile(r'^(si|sip|confirmo|confirmar|dale|de acuerdo|adelante|hazlo|apruebo|aprobar)([ ,]+(confirmo|guardalo|crealo|envialo|por favor|dale))?[ .!]*$')
@@ -76,6 +84,8 @@ def _turno(**datos) -> dict[str, Any]:
         'ancla': 'keep',
         'accion_pendiente': {},
         'pasos': [],
+        'bloques_ui': [],
+        'comprobante': None,
     }
     base.update(datos)
     return base
@@ -89,6 +99,8 @@ class _SesionV2:
         self.texto = texto
         self.previos = previos
         self.pasos: list[dict[str, Any]] = []
+        self.bloques_ui: list[dict[str, Any]] = []
+        self._propuestas_lote: list[tuple[dict[str, Any], str, list[dict[str, Any]], dict[str, Any], dict[str, Any]]] = []
         memoria = hilo.ultima_tarjeta if isinstance(hilo.ultima_tarjeta, dict) else {}
         memoria = memoria.get('memoria') or {}
         self.cifras: set[int] = {entero(c) for c in (memoria.get('cifras') or []) if entero(c) > 0}
@@ -171,6 +183,24 @@ class _SesionV2:
             )
             return self._registrar_lectura(nombre, res), None
 
+        if nombre == 'listar_cotizaciones_taller':
+            res = listar_cotizaciones_taller(
+                self.taller,
+                estado=str(args.get('estado') or ''),
+                busqueda=str(args.get('busqueda') or ''),
+                limite=entero(args.get('limite')) or 25,
+            )
+            return self._registrar_lectura(nombre, res), None
+
+        if nombre == 'consultar_entidad_taller':
+            res = consultar_entidad_taller(
+                self.taller,
+                entidad=str(args.get('entidad') or 'catalogo'),
+                busqueda=str(args.get('busqueda') or ''),
+                limite=entero(args.get('limite')) or 25,
+            )
+            return self._registrar_lectura(nombre, res), None
+
         if nombre == 'leer_memoria_taller':
             res = leer_memoria_taller(self.taller)
             return self._registrar_lectura(nombre, res), None
@@ -205,6 +235,26 @@ class _SesionV2:
             res = proponer_enviar_cotizacion_cliente(self.taller, self.user, args)
             return self._procesar_propuesta(nombre, res)
 
+        if nombre == 'proponer_cotizacion':
+            res = proponer_cotizacion(self.taller, self.user, args)
+            return self._procesar_propuesta(nombre, res)
+
+        if nombre == 'proponer_cliente':
+            res = proponer_cliente(self.taller, self.user, args)
+            return self._procesar_propuesta(nombre, res)
+
+        if nombre == 'proponer_vehiculo':
+            res = proponer_vehiculo(self.taller, self.user, args)
+            return self._procesar_propuesta(nombre, res)
+
+        if nombre == 'proponer_orden':
+            res = proponer_orden(self.taller, self.user, args)
+            return self._procesar_propuesta(nombre, res)
+
+        if nombre == 'proponer_accion_taller':
+            res = proponer_accion_taller(self.taller, self.user, args)
+            return self._procesar_propuesta(nombre, res)
+
         if nombre == 'proponer_gestionar_caso':
             res = proponer_gestionar_caso(self.taller, args)
             return self._procesar_propuesta(nombre, res)
@@ -215,6 +265,11 @@ class _SesionV2:
         etiqueta = HERRAMIENTAS_LECTURA.get(nombre, f'Consulté {nombre}')
         self.pasos.append({'texto': etiqueta, 'estado': 'hecho', 'herramienta': nombre})
         cifras_de(resultado, self.cifras)
+        nuevos_bloques = bloques_desde_lectura(nombre, resultado)
+        if nuevos_bloques:
+            # Reemplaza bloque previo del mismo tipo para mantener la vista fresca y ordenada.
+            tipos_nuevos = {b.get('tipo') for b in nuevos_bloques if isinstance(b, dict)}
+            self.bloques_ui = [b for b in self.bloques_ui if b.get('tipo') not in tipos_nuevos] + nuevos_bloques
         return resultado
 
     def _procesar_propuesta(
@@ -255,6 +310,12 @@ def _system_instruction(taller) -> str:
         f'Eres el Agente autónomo operativo del taller «{taller.nombre}» (Chile, CLP, español natural, directo y resolutivo).\n'
         f'Fecha de hoy: {hoy}.{bloque_reglas}\n\n'
         'Cómo trabajas (mentalidad 100% resolutiva de principio a fin):\n'
+        '0. BUCLE AGÉNTICO CONTINUO Y COBERTURA TOTAL: funcionas en un bucle continuo de razonar → usar herramientas → evaluar si cumpliste la meta → ejecutar siguientes pasos → verificar en BD. '
+        'Puedes resolver CUALQUIER tarea del taller en la app: servicios, cotizaciones (crear/editar/anular/eliminar), clientes/contactos (crear/editar/eliminar), vehículos (editar/eliminar), citas (crear/reagendar/cancelar/eliminar), órdenes (editar/cambiar estado/cancelar/eliminar), caja/cobros/costos, equipo, proveedores de repuestos, datos del taller y configuración. '
+        'Si una tarea involucra una entidad menos común, llama primero consultar_entidad_taller(entidad="catalogo") para descubrir sus campos y luego proponer_accion_taller. '
+        'Si una meta requiere varias mutaciones (ej. eliminar varias cotizaciones o editar y agendar), propón todas juntas en el mismo turno o encadena pasos hasta completar la meta.\n'
+        '0b. FORMATO LIMPIO SIN MARKDOWN CRUDO: cuando consultes datos del taller (servicios, cotizaciones, clientes, agenda, caja), la interfaz YA renderiza automáticamente cards estructuradas ordenadas con todos los detalles. '
+        'Por eso NO escribas encabezados Markdown (###), separadores (---), asteriscos (** o *   ) ni listas largas repetitivas en tu texto: entrega un resumen breve, claro y natural (2-4 líneas) y pregunta si quiere modificar, eliminar o agregar algo.\n'
         '1. ACTÚA E INVESTIGA PRIMERO: ante cualquier pedido del dueño, consulta tú mismo los datos reales '
         'encadenando herramientas (clientes, servicios, catálogo, vehículos, agenda, caja, memoria) antes de responder. '
         'No hagas preguntas innecesarias ni enumeres limitaciones cuando puedes resolver el pedido con tus herramientas.\n'
@@ -316,6 +377,7 @@ def _razonar(sesion: _SesionV2) -> tuple[dict[str, Any] | None, str | None]:
             if model_parts:
                 contents.append({'role': 'model', 'parts': model_parts})
             response_parts: list[dict[str, Any]] = []
+            turnos_permiso: list[dict[str, Any]] = []
             for fc in function_calls:
                 nombre = str(fc.get('name') or '').strip()
                 args = fc.get('args') if isinstance(fc.get('args'), dict) else {}
@@ -326,7 +388,8 @@ def _razonar(sesion: _SesionV2) -> tuple[dict[str, Any] | None, str | None]:
                     resultado_llm, turno_permiso = {'error': f'La herramienta {nombre} falló.'}, None
 
                 if turno_permiso is not None:
-                    return turno_permiso, None
+                    turnos_permiso.append(turno_permiso)
+                    continue
 
                 payload_res = resultado_llm if isinstance(resultado_llm, dict) else {"resultado": resultado_llm}
                 # Acotamos respuestas gigantes para no saturar el contexto de Gemini.
@@ -339,6 +402,44 @@ def _razonar(sesion: _SesionV2) -> tuple[dict[str, Any] | None, str | None]:
                         'response': {'result': payload_res},
                     },
                 })
+            if turnos_permiso:
+                if len(turnos_permiso) == 1:
+                    t0 = turnos_permiso[0]
+                    if sesion.bloques_ui and not t0.get('bloques_ui'):
+                        t0['bloques_ui'] = list(sesion.bloques_ui)
+                    return t0, None
+                # Lote de múltiples propuestas en un solo permiso unificado
+                token = secrets.token_urlsafe(12)
+                sub_acciones = [t['accion_pendiente'] for t in turnos_permiso if isinstance(t.get('accion_pendiente'), dict)]
+                detalles_lote: list[dict[str, Any]] = []
+                resumenes_lote: list[str] = []
+                for t in turnos_permiso:
+                    if t.get('resumen'):
+                        resumenes_lote.append(str(t['resumen']))
+                    detalles_lote.extend(t.get('filas') or [])
+                resumen_lote = f'Preparé {len(sub_acciones)} acciones para ejecutar en secuencia y verificar en BD.'
+                permiso_lote = {
+                    'tipo': 'caso',
+                    'titulo': f'Permiso requerido: {len(sub_acciones)} acciones en el taller',
+                    'accion_etiqueta': f'Aprobar {len(sub_acciones)} acciones',
+                    'resumen': resumen_lote,
+                    'canal': 'Gestión del taller',
+                    'envio_automatico': False,
+                    'detalles': detalles_lote[:20],
+                    'token': token,
+                }
+                return _turno(
+                    haciendo='Esperando tu permiso',
+                    titulo=permiso_lote['titulo'],
+                    resumen=resumen_lote,
+                    filas=detalles_lote[:20],
+                    pasos=list(sesion.pasos),
+                    bloques_ui=list(sesion.bloques_ui),
+                    confirmacion={'etiqueta': permiso_lote['accion_etiqueta'], 'tipo': 'accion', 'token': token},
+                    permiso=permiso_lote,
+                    token=token,
+                    accion_pendiente={'accion': 'lote', 'acciones': sub_acciones, 'tipo': PROPUESTA, 'token': token},
+                ), None
             contents.append({'role': 'user', 'parts': response_parts})
             continue
 
@@ -370,6 +471,7 @@ def _razonar(sesion: _SesionV2) -> tuple[dict[str, Any] | None, str | None]:
             resumen=texto_respuesta[:4000],
             filas=[],
             pasos=list(sesion.pasos),
+            bloques_ui=list(sesion.bloques_ui),
         ), None
 
     return _turno(
