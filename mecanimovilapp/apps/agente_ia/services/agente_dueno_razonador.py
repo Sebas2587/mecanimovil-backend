@@ -28,6 +28,8 @@ from mecanimovilapp.apps.agente_ia.services.agente_dueno_herramientas import (
     buscar_vehiculo,
     cifras_de,
     consultar_caja_taller,
+    consultar_patente_vehiculo,
+    cotizar_servicio_con_repuestos,
     consultar_entidad_taller,
     consultar_operacion_taller,
     ejecutar_propuesta,
@@ -116,6 +118,29 @@ class _SesionV2:
 
     def ejecutar_herramienta(self, nombre: str, args: dict[str, Any]) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
         """Ejecuta una herramienta. Devuelve (resultado_para_llm, turno_final_si_hay_permiso)."""
+        if nombre == 'consultar_patente_vehiculo':
+            res = consultar_patente_vehiculo(self.taller, self.user, str(args.get('patente') or ''))
+            return self._registrar_lectura(nombre, res), None
+
+        if nombre == 'cotizar_servicio_con_repuestos':
+            res, self.ya_busco_web = cotizar_servicio_con_repuestos(
+                self.taller,
+                self.user,
+                servicio_nombre=str(args.get('servicio_nombre') or ''),
+                marca=str(args.get('marca') or ''),
+                modelo=str(args.get('modelo') or ''),
+                anio=args.get('anio'),
+                patente=str(args.get('patente') or ''),
+                cilindraje=str(args.get('cilindraje') or ''),
+                tipo_motor=str(args.get('tipo_motor') or ''),
+                con_repuestos=bool(args.get('con_repuestos', True)),
+                repuestos_solicitados=args.get('repuestos_solicitados') if isinstance(args.get('repuestos_solicitados'), list) else None,
+                cliente_nombre=str(args.get('cliente_nombre') or ''),
+                cliente_telefono=str(args.get('cliente_telefono') or ''),
+                ya_busco_web=self.ya_busco_web,
+            )
+            return self._registrar_lectura(nombre, res), None
+
         if nombre == 'buscar_clientes':
             res = buscar_clientes(self.taller, self.user, str(args.get('query') or ''))
             return self._registrar_lectura(nombre, res), None
@@ -356,6 +381,11 @@ def _construir_contents(previos: list[dict[str, Any]], texto_actual: str) -> lis
 
 
 def _razonar(sesion: _SesionV2) -> tuple[dict[str, Any] | None, str | None]:
+    from mecanimovilapp.apps.agente_ia.services.agente_dueno_orquestador import orquestar_turno_dueno
+    return orquestar_turno_dueno(sesion)
+
+
+def _razonar_legacy_monolitico(sesion: _SesionV2) -> tuple[dict[str, Any] | None, str | None]:
     from mecanimovilapp.apps.agente_ia.services.orquestador import _llamar_gemini_con_herramientas
 
     system_inst = _system_instruction(sesion.taller)

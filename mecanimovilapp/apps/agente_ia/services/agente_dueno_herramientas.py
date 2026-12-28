@@ -59,6 +59,8 @@ HERRAMIENTAS_LECTURA = {
     'guardar_regla_taller': 'Guardé una regla operativa del taller',
     'listar_cotizaciones_taller': 'Consulté las cotizaciones del taller',
     'consultar_entidad_taller': 'Inspeccioné los datos del taller en la base de datos',
+    'consultar_patente_vehiculo': 'Consulté los datos del vehículo por patente',
+    'cotizar_servicio_con_repuestos': 'Calculé la cotización con mano de obra y repuestos reales',
 }
 
 HERRAMIENTAS_PROPUESTA = {
@@ -467,6 +469,9 @@ FUNCTION_DECLARATIONS: list[dict[str, Any]] = [
                 'descripcion_problema': {'type': 'STRING'},
                 'mano_obra_clp': {'type': 'INTEGER'},
                 'costo_repuestos_clp': {'type': 'INTEGER'},
+                'total_clp': {'type': 'INTEGER', 'description': 'Total final con IVA si ya fue calculado.'},
+                'vehiculo_cilindraje': {'type': 'STRING'},
+                'repuestos_json': {'type': 'STRING', 'description': 'Lista JSON de repuestos con nombre, cantidad, precio_unitario_clp, tienda y url.'},
                 'estado': {'type': 'STRING'},
                 'motivo': {'type': 'STRING'},
             },
@@ -540,6 +545,50 @@ FUNCTION_DECLARATIONS: list[dict[str, Any]] = [
                 'motivo': {'type': 'STRING'},
             },
             'required': ['entidad', 'accion'],
+        },
+    },
+    {
+        'name': 'consultar_patente_vehiculo',
+        'description': (
+            'Consulta una patente chilena primero en MecaniMovil (Vehiculo), luego en el servicio externo '
+            'de patentes chilenas (GetAPI.cl) y finalmente en el historial del taller. Devuelve marca, modelo, '
+            'año, cilindraje, tipo de motor y VIN. Úsala SIEMPRE que el dueño mencione una patente antes de pedir datos del auto.'
+        ),
+        'parameters': {
+            'type': 'OBJECT',
+            'properties': {
+                'patente': {'type': 'STRING', 'description': 'Patente chilena del vehículo (ej. FLPJ29).'},
+            },
+            'required': ['patente'],
+        },
+    },
+    {
+        'name': 'cotizar_servicio_con_repuestos',
+        'description': (
+            'Calcula una cotización completa con mano de obra del taller + repuestos reales con tienda y link '
+            'verificable, margen aplicado una sola vez, subtotal neto, IVA 19% y total CLP. '
+            'Si viene patente y faltan marca/modelo, resuelve la patente automáticamente.'
+        ),
+        'parameters': {
+            'type': 'OBJECT',
+            'properties': {
+                'servicio_nombre': {'type': 'STRING', 'description': 'Servicio solicitado (ej. Cambio de kit de embrague).'},
+                'marca': {'type': 'STRING', 'description': 'Marca del vehículo.'},
+                'modelo': {'type': 'STRING', 'description': 'Modelo del vehículo.'},
+                'anio': {'type': 'INTEGER', 'description': 'Año del vehículo.'},
+                'patente': {'type': 'STRING', 'description': 'Patente del vehículo (opcional, se consulta si falta marca/modelo).'},
+                'cilindraje': {'type': 'STRING', 'description': 'Cilindraje o motor (opcional).'},
+                'tipo_motor': {'type': 'STRING', 'description': 'Combustible o tipo de motor (opcional).'},
+                'con_repuestos': {'type': 'BOOLEAN', 'description': 'True si incluye repuestos (por defecto True).'},
+                'repuestos_solicitados': {
+                    'type': 'ARRAY',
+                    'items': {'type': 'STRING'},
+                    'description': 'Lista opcional de repuestos específicos a cotizar.',
+                },
+                'cliente_nombre': {'type': 'STRING', 'description': 'Nombre del cliente (opcional).'},
+                'cliente_telefono': {'type': 'STRING', 'description': 'Teléfono del cliente (opcional).'},
+            },
+            'required': ['servicio_nombre'],
         },
     },
 ]
@@ -2016,4 +2065,9 @@ from mecanimovilapp.apps.agente_ia.services.agente_dueno_crud import (  # noqa: 
     proponer_cotizacion,
     proponer_orden,
     proponer_vehiculo,
+)
+
+from mecanimovilapp.apps.agente_ia.services.agente_dueno_patente_cotizador import (  # noqa: E402, F401
+    consultar_patente_vehiculo,
+    cotizar_servicio_con_repuestos,
 )

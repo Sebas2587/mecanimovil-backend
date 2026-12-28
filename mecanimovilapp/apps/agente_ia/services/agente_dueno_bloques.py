@@ -325,10 +325,123 @@ def _bloque_entidad_generica(res: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+
+
+def _bloque_vehiculo_resuelto(res: dict[str, Any]) -> dict[str, Any] | None:
+    if not res.get('encontrado'):
+        return None
+    v = res.get('vehiculo') if isinstance(res.get('vehiculo'), dict) else {}
+    patente = str(res.get('patente') or v.get('patente') or '').upper()
+    marca = str(v.get('marca') or '').strip()
+    modelo = str(v.get('modelo') or '').strip()
+    anio = str(v.get('anio') or '').strip()
+    if not (marca or modelo or patente):
+        return None
+    fuente_raw = str(res.get('fuente') or '')
+    fuente_label = {
+        'getapi': 'GetAPI Chile',
+        'registro_mecanimovil': 'Registro MecaniMovil',
+        'historial_taller': 'Historial del taller',
+    }.get(fuente_raw, fuente_raw or 'Verificado')
+    return {
+        'tipo': 'vehiculo_resuelto',
+        'titulo': f'Vehículo identificado · {patente}' if patente else 'Vehículo identificado',
+        'patente': patente,
+        'marca': marca,
+        'modelo': modelo,
+        'anio': anio,
+        'cilindraje': str(v.get('cilindraje') or '').strip(),
+        'tipo_motor': str(v.get('tipo_motor') or '').strip(),
+        'vin': str(v.get('vin') or '').strip(),
+        'fuente': fuente_label,
+        'historial': list(res.get('historial') or [])[:3],
+    }
+
+
+def _bloque_cotizacion_desglose(res: dict[str, Any]) -> dict[str, Any] | None:
+    if not res.get('ok'):
+        return None
+    v = res.get('vehiculo') if isinstance(res.get('vehiculo'), dict) else {}
+    veh_txt = ' '.join(x for x in [str(v.get('marca') or ''), str(v.get('modelo') or ''), str(v.get('anio') or '')] if x).strip()
+    repuestos = []
+    for r in (res.get('repuestos') or [])[:12]:
+        if not isinstance(r, dict):
+            continue
+        repuestos.append({
+            'nombre': str(r.get('nombre') or 'Repuesto'),
+            'cantidad': int(r.get('cantidad') or 1),
+            'precio_unitario_clp': int(r.get('precio_unitario_clp') or 0),
+            'precio_fmt': _clp(r.get('precio_unitario_clp') or 0),
+            'tienda': str(r.get('tienda') or ''),
+            'url': str(r.get('url') or ''),
+            'fuente': str(r.get('fuente') or ''),
+        })
+    return {
+        'tipo': 'cotizacion_desglose',
+        'titulo': f'Cotización · {res.get("servicio_nombre") or "Servicio"}',
+        'cliente': str(res.get('cliente_nombre') or ''),
+        'telefono': str(res.get('cliente_telefono') or ''),
+        'vehiculo': veh_txt,
+        'patente': str(v.get('patente') or '').upper(),
+        'servicio': str(res.get('servicio_nombre') or ''),
+        'mano_obra_clp': int(res.get('mano_obra_clp') or 0),
+        'mano_obra_fmt': _clp(res.get('mano_obra_clp') or 0),
+        'fuente_mano_obra': str(res.get('fuente_mano_obra') or ''),
+        'repuestos': repuestos,
+        'costo_repuestos_clp': int(res.get('costo_repuestos_clp') or 0),
+        'costo_repuestos_fmt': _clp(res.get('costo_repuestos_clp') or 0),
+        'subtotal_neto_clp': int(res.get('subtotal_neto_clp') or 0),
+        'subtotal_neto_fmt': _clp(res.get('subtotal_neto_clp') or 0),
+        'iva_clp': int(res.get('iva_clp') or 0),
+        'iva_fmt': _clp(res.get('iva_clp') or 0),
+        'total_clp': int(res.get('total_clp') or 0),
+        'total_fmt': _clp(res.get('total_clp') or 0),
+        'advertencias': list(res.get('advertencias') or [])[:4],
+    }
+
+
+def bloque_orquestacion(
+    *,
+    intencion: str,
+    fases_completadas: list[str],
+    agentes: list[dict[str, Any]],
+    evaluador: dict[str, Any],
+    aprendizaje: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Card compacta y colapsable con la traza multi-agente de las 6 fases."""
+    return {
+        'tipo': 'orquestacion',
+        'titulo': 'Orquestación multi-agente',
+        'intencion': str(intencion or 'general'),
+        'fases_completadas': list(fases_completadas),
+        'agentes': [
+            {
+                'id': str(a.get('id') or ''),
+                'nombre': str(a.get('nombre') or ''),
+                'estado': str(a.get('estado') or 'hecho'),
+                'resumen': str(a.get('resumen') or '')[:180],
+            }
+            for a in (agentes or [])[:8]
+        ],
+        'evaluador': {
+            'aprobado': bool(evaluador.get('aprobado', True)),
+            'ciclos': int(evaluador.get('ciclos', 1)),
+            'observaciones': [str(o)[:160] for o in (evaluador.get('observaciones') or [])[:4]],
+        },
+        'aprendizaje': aprendizaje,
+    }
+
+
 def bloques_desde_lectura(nombre_herramienta: str, resultado: dict[str, Any]) -> list[dict[str, Any]]:
     """Convierte la salida real de una herramienta de lectura en bloques estructurados de UI."""
     if not isinstance(resultado, dict) or resultado.get('error'):
         return []
+    if nombre_herramienta == 'consultar_patente_vehiculo':
+        b = _bloque_vehiculo_resuelto(resultado)
+        return [b] if b else []
+    if nombre_herramienta == 'cotizar_servicio_con_repuestos':
+        b = _bloque_cotizacion_desglose(resultado)
+        return [b] if b else []
     if nombre_herramienta == 'listar_y_clasificar_servicios':
         b = _bloque_servicios(resultado)
         return [b] if b else []

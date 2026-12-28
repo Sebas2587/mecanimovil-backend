@@ -668,3 +668,33 @@ class AgenteDuenoAccionLog(models.Model):
 
     def __str__(self):
         return f'{self.tipo_accion}:{self.entidad}#{self.entidad_id} ({self.taller_id})'
+
+
+class AgenteProcedimientoAprendido(models.Model):
+    """Procedimiento o tarea nueva aprendida y verificada por el orquestador multi-agente del taller."""
+
+    taller = models.ForeignKey(
+        'usuarios.Taller',
+        on_delete=models.CASCADE,
+        related_name='procedimientos_aprendidos_agente',
+    )
+    nombre = models.CharField(max_length=160)
+    intencion_clave = models.CharField(max_length=120, db_index=True)
+    descripcion = models.TextField(blank=True, default='')
+    agentes_usados = models.JSONField(default=list, blank=True)
+    herramientas_usadas = models.JSONField(default=list, blank=True)
+    pasos_resumen = models.JSONField(default=list, blank=True)
+    veces_usado = models.PositiveIntegerField(default=1)
+    exitoso = models.BooleanField(default=True)
+    creado_en = models.DateTimeField(auto_now_add=True)
+    actualizado_en = models.DateTimeField(auto_now=True, db_index=True)
+
+    class Meta:
+        ordering = ['-actualizado_en']
+        indexes = [
+            models.Index(fields=['taller', '-actualizado_en'], name='agente_proc_taller_upd'),
+            models.Index(fields=['taller', 'intencion_clave'], name='agente_proc_taller_int'),
+        ]
+
+    def __str__(self):
+        return f'{self.taller_id}: {self.nombre} ({self.intencion_clave})'

@@ -424,7 +424,7 @@ class AgenteIaViewSet(viewsets.ViewSet):
     def capacidades(self, request):
         # Permite a la app saber si puede delegarle acciones al agente.
         self._taller(request)
-        return Response({'razonamiento': True, 'confirmacion_explicita': True, 'tool_calling_nativo': True, 'version': 2})
+        return Response({'razonamiento': True, 'confirmacion_explicita': True, 'tool_calling_nativo': True, 'multi_agente': True, 'autoaprendizaje': True, 'version': 2})
 
     @action(detail=False, methods=['post'], url_path='dueno')
     def dueno(self, request):
@@ -567,3 +567,36 @@ class AgenteIaViewSet(viewsets.ViewSet):
             }
             for a in qs[:100]
         ])
+
+
+    @action(detail=False, methods=['get'], url_path='dueno/aprendizajes')
+    def dueno_aprendizajes(self, request):
+        from mecanimovilapp.apps.agente_ia.models import AgenteProcedimientoAprendido
+        taller = self._taller(request)
+        qs = AgenteProcedimientoAprendido.objects.filter(taller=taller).order_by('-veces_usado', '-actualizado_en')[:100]
+        return Response([
+            {
+                'id': p.id,
+                'nombre': p.nombre,
+                'intencion_clave': p.intencion_clave,
+                'descripcion': p.descripcion,
+                'agentes_usados': list(p.agentes_usados or []),
+                'herramientas_usadas': list(p.herramientas_usadas or []),
+                'pasos_resumen': list(p.pasos_resumen or []),
+                'veces_usado': p.veces_usado,
+                'exitoso': p.exitoso,
+                'creado_en': p.creado_en.isoformat(),
+                'actualizado_en': p.actualizado_en.isoformat(),
+            }
+            for p in qs
+        ])
+
+    @action(detail=False, methods=['delete'], url_path=r'dueno/aprendizajes/(?P<aprendizaje_id>[^/.]+)')
+    def dueno_aprendizaje_eliminar(self, request, aprendizaje_id=None):
+        from mecanimovilapp.apps.agente_ia.models import AgenteProcedimientoAprendido
+        taller = self._taller(request)
+        proc = AgenteProcedimientoAprendido.objects.filter(taller=taller, id=aprendizaje_id).first()
+        if proc is None:
+            return Response({'detail': 'Aprendizaje no encontrado en este taller.'}, status=status.HTTP_404_NOT_FOUND)
+        proc.delete()
+        return Response({'ok': True, 'eliminado_id': int(aprendizaje_id)})

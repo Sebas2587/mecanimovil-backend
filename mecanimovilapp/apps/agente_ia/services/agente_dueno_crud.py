@@ -232,6 +232,16 @@ def proponer_cotizacion(taller, user, args: dict[str, Any]):
         return {'error': 'Indica servicio_nombre para crear la cotización.'}
     mo = _entero(args.get('mano_obra_clp'))
     rep = _entero(args.get('costo_repuestos_clp'))
+    total_explicito = _entero(args.get('total_clp'))
+    repuestos_lista = args.get('repuestos') if isinstance(args.get('repuestos'), list) else []
+    if not repuestos_lista and isinstance(args.get('repuestos_json'), str) and args.get('repuestos_json').strip():
+        try:
+            parsed_rep = json.loads(args['repuestos_json'])
+            if isinstance(parsed_rep, list):
+                repuestos_lista = parsed_rep
+        except Exception:
+            repuestos_lista = []
+    total_mostrar = total_explicito if total_explicito > 0 else _entero((mo + rep) * 1.19) if (mo + rep) > 0 else 0
     cliente_nombre = str(args.get('cliente_nombre') or 'Cliente').strip()
     datos = {
         'cliente_nombre': cliente_nombre,
@@ -240,15 +250,27 @@ def proponer_cotizacion(taller, user, args: dict[str, Any]):
         'vehiculo_modelo': str(args.get('vehiculo_modelo') or '').strip(),
         'vehiculo_anio': _entero(args.get('vehiculo_anio')) or None,
         'vehiculo_patente': str(args.get('vehiculo_patente') or '').strip().upper(),
+        'vehiculo_cilindraje': str(args.get('vehiculo_cilindraje') or '').strip(),
+        'vehiculo_vin': str(args.get('vehiculo_vin') or '').strip(),
+        'tipo_motor': str(args.get('tipo_motor') or '').strip(),
         'servicio_nombre': servicio_nombre,
         'descripcion_problema': str(args.get('descripcion_problema') or '').strip(),
         'mano_obra_clp': mo,
         'costo_repuestos_clp': rep,
+        'total_clp': total_mostrar,
+        'repuestos': repuestos_lista,
         'estado': str(args.get('estado') or 'borrador').strip().lower(),
     }
     propuesta = {'accion': 'cotizacion_crear', 'datos': datos}
-    resumen = f'Voy a crear la cotización de «{servicio_nombre}» para {cliente_nombre} por {_clp(mo + rep)}. ¿Confirmas?'
-    filas = [{'id': 'cot:nueva', 'titulo': servicio_nombre, 'detalle': f'Cliente: {cliente_nombre}', 'meta': _clp(mo + rep)}]
+    veh_txt = ' '.join(x for x in [datos['vehiculo_marca'], datos['vehiculo_modelo'], str(datos['vehiculo_anio'] or '')] if x).strip()
+    pat_txt = f" ({datos['vehiculo_patente']})" if datos['vehiculo_patente'] else ''
+    resumen = f'Voy a crear la cotización de «{servicio_nombre}» para {cliente_nombre}{(" · " + veh_txt + pat_txt) if veh_txt else ""} por {_clp(total_mostrar)} (IVA incl.). ¿Confirmas?'
+    filas = [
+        {'id': 'cot:nueva', 'titulo': servicio_nombre, 'detalle': f'Cliente: {cliente_nombre}' + (f' · {veh_txt}{pat_txt}' if veh_txt else ''), 'meta': _clp(total_mostrar)},
+        {'id': 'cot:mo', 'titulo': 'Mano de obra (neto)', 'detalle': '', 'meta': _clp(mo)},
+    ]
+    if rep > 0:
+        filas.append({'id': 'cot:rep', 'titulo': f'Repuestos ({len(repuestos_lista) or 1})', 'detalle': '', 'meta': _clp(rep)})
     confirmacion = {'etiqueta': 'Crear cotización', 'tipo': 'cotizacion'}
     permiso = {
         'tipo': 'caso',
@@ -280,12 +302,29 @@ def ejecutar_cotizacion(taller, hilo, propuesta: dict[str, Any], user) -> dict[s
                 vehiculo_modelo=datos.get('vehiculo_modelo') or '',
                 vehiculo_anio=datos.get('vehiculo_anio') or None,
                 vehiculo_patente=datos.get('vehiculo_patente') or '',
+                vehiculo_cilindraje=datos.get('vehiculo_cilindraje') or '',
+                vehiculo_vin=datos.get('vehiculo_vin') or '',
+                tipo_motor=datos.get('tipo_motor') or '',
                 servicio_nombre=datos.get('servicio_nombre') or 'Servicio',
                 descripcion_problema=datos.get('descripcion_problema') or '',
+                repuestos=datos.get('repuestos') if isinstance(datos.get('repuestos'), list) else [],
                 mano_obra_clp=Decimal(_entero(datos.get('mano_obra_clp'))),
                 costo_repuestos_clp=Decimal(_entero(datos.get('costo_repuestos_clp'))),
+                total_clp=Decimal(_entero(datos.get('total_clp') or (_entero(datos.get('mano_obra_clp')) + _entero(datos.get('costo_repuestos_clp'))))),
                 estado=datos.get('estado') or 'borrador',
             )
+            try:
+                from mecanimovilapp.apps.ordenes.services.cotizacion_publica import (
+                    asegurar_token_cotizacion,
+                    construir_url_pdf_cotizacion,
+                    construir_url_publica_cotizacion,
+                )
+                asegurar_token_cotizacion(cot)
+                link_pub = construir_url_publica_cotizacion(cot.token) if cot.token else ''
+                pdf_u = construir_url_pdf_cotizacion(cot.token) if cot.token else ''
+            except Exception:
+                link_pub = ''
+                pdf_u = ''
         verificada = CotizacionCanal.objects.filter(taller=taller, id=cot.id).first()
         ok_bd = verificada is not None
         total = _total_cotizacion(verificada or cot)
@@ -305,6 +344,9 @@ def ejecutar_cotizacion(taller, hilo, propuesta: dict[str, Any], user) -> dict[s
             'filas': [{'id': f'cot:{cot.id}', 'titulo': f'#{cot.id} · {cot.servicio_nombre}', 'detalle': cot.cliente_nombre, 'meta': _clp(total)}],
             'comprobante': comp,
             'bloques_ui': [comp],
+            'link_publico': link_pub or None,
+            'pdf_url': pdf_u or None,
+            'enlace': {'cotizacion_id': cot.id, 'titulo': f'Cotización #{cot.id}', 'es_borrador': cot.estado == 'borrador'},
         }
 
     cot = CotizacionCanal.objects.filter(taller=taller, id=propuesta.get('cotizacion_id')).first()

@@ -386,6 +386,7 @@ def _cerrar_turno(hilo, Mensaje, turno: dict) -> dict[str, Any]:
         'documento_url': documento_url,
         'bloques_ui': turno.get('bloques_ui') if isinstance(turno.get('bloques_ui'), list) else [],
         'comprobante': turno.get('comprobante') if isinstance(turno.get('comprobante'), dict) else None,
+        'orquestacion': turno.get('orquestacion') if isinstance(turno.get('orquestacion'), dict) else None,
     }
     Mensaje.objects.create(hilo=hilo, rol='agente', texto=resumen[:4000], vista=vista)
     ancla = turno.get('ancla') or 'keep'
@@ -418,6 +419,7 @@ def _cerrar_turno(hilo, Mensaje, turno: dict) -> dict[str, Any]:
         'siguiente': vista['siguiente'],
         'bloques_ui': vista['bloques_ui'],
         'comprobante': vista['comprobante'],
+        'orquestacion': vista['orquestacion'],
     }
 
 
