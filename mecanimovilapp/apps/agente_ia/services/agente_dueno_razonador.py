@@ -26,6 +26,7 @@ from mecanimovilapp.apps.agente_ia.services.agente_dueno_herramientas import (
     buscar_precios_mercado,
     buscar_vehiculo,
     cifras_de,
+    consultar_caja_taller,
     consultar_operacion_taller,
     ejecutar_propuesta,
     entero,
@@ -35,8 +36,10 @@ from mecanimovilapp.apps.agente_ia.services.agente_dueno_herramientas import (
     listar_y_clasificar_servicios,
     montos_en,
     plano,
+    proponer_cita,
     proponer_enviar_cotizacion_cliente,
     proponer_enviar_mensaje_cliente,
+    proponer_estado_orden,
     proponer_gestionar_caso,
     proponer_servicio,
     servicios_pendientes_cliente,
@@ -52,8 +55,9 @@ _MAX_HISTORIAL = 24
 _SI = re.compile(r'^(si|sip|confirmo|confirmar|dale|de acuerdo|adelante|hazlo|apruebo|aprobar)([ ,]+(confirmo|guardalo|crealo|envialo|por favor|dale))?[ .!]*$')
 _NO = re.compile(r'^(no|cancelar|cancela|no lo guardes|no lo envies|olvidalo|rechazar)[ .!]*$')
 _DICE_HECHO = re.compile(
-    r'\b(he (creado|guardado|enviado|actualizado|publicado|pausado)|(ya )?(quedo|queda|esta) (creado|guardado|enviado|actualizado|publicado|pausado)'
-    r'|(servicio|precio|mensaje) (creado|guardado|enviado|actualizado|publicado|pausado)|^(listo, )?(cree|guarde|envie|actualice|publique|pause)\b)'
+    r'\b(he (creado|guardado|enviado|actualizado|publicado|pausado|agendado|cancelado|eliminado)'
+    r'|ya (cree|guarde|envie|actualice|publique|pause|agende|cancele|elimine)'
+    r'|^(listo[,! ]+)?(cree|guarde|envie|actualice|publique|pause|agende|cancele|elimine)\b)'
 )
 
 
@@ -157,6 +161,16 @@ class _SesionV2:
             )
             return self._registrar_lectura(nombre, res), None
 
+        if nombre == 'consultar_caja_taller':
+            res = consultar_caja_taller(
+                self.taller,
+                self.user,
+                periodo=str(args.get('periodo') or 'mes'),
+                desde=str(args.get('desde') or ''),
+                hasta=str(args.get('hasta') or ''),
+            )
+            return self._registrar_lectura(nombre, res), None
+
         if nombre == 'leer_memoria_taller':
             res = leer_memoria_taller(self.taller)
             return self._registrar_lectura(nombre, res), None
@@ -173,6 +187,14 @@ class _SesionV2:
 
         if nombre == 'proponer_servicio':
             res = proponer_servicio(self.taller, self.user, args, cifras_permitidas=self.cifras_permitidas())
+            return self._procesar_propuesta(nombre, res)
+
+        if nombre == 'proponer_cita':
+            res = proponer_cita(self.taller, self.user, args)
+            return self._procesar_propuesta(nombre, res)
+
+        if nombre == 'proponer_estado_orden':
+            res = proponer_estado_orden(self.taller, self.user, args)
             return self._procesar_propuesta(nombre, res)
 
         if nombre == 'proponer_enviar_mensaje_cliente':
@@ -230,31 +252,27 @@ def _system_instruction(taller) -> str:
     )
     hoy = timezone.localdate().isoformat()
     return (
-        f'Eres el Agente autónomo del taller «{taller.nombre}» (Chile, CLP, español natural y directo).\n'
+        f'Eres el Agente autónomo operativo del taller «{taller.nombre}» (Chile, CLP, español natural, directo y resolutivo).\n'
         f'Fecha de hoy: {hoy}.{bloque_reglas}\n\n'
-        'Principios obligatorios de operación:\n'
-        '1. INVESTIGA SOLO ANTES DE RESPONDER: usa las herramientas de lectura libremente y en varios pasos '
-        'si hace falta. Ejemplo: si te preguntan por un cliente X, primero busca al cliente y luego consulta '
-        'sus servicios pendientes; si te piden clasificar servicios, llama listar_y_clasificar_servicios; '
-        'si te piden crear o publicar un servicio, consulta primero listar_y_clasificar_servicios y buscar_catalogo_servicios.\n'
-        '2. CERO DATOS INVENTADOS: nunca inventes precios, clientes, estados ni conteos. Si una consulta devuelve '
-        'vacío o error, intenta una búsqueda alternativa más amplia o díselo claramente al dueño.\n'
-        '3. PERMISO EXPLÍCITO PARA ACCIONES CON EFECTO: nunca digas que creaste, modificaste, publicaste, pausaste '
-        'o enviaste algo sin llamar primero a la herramienta proponer_* correspondiente. Al llamar proponer_*, el sistema '
-        'le mostrará al dueño una tarjeta de permiso para aprobar con un toque.\n'
-        '4. CREAR/MODIFICAR SERVICIOS: antes de llamar proponer_servicio, verifica duplicados y si falta mano de obra, '
-        'si lleva repuestos o para qué vehículos aplica, pregúntalo de forma breve y ordenada. Si faltan precios de '
-        'repuestos, usa buscar_precios_mercado con marca y modelo de referencia.\n'
-        '5. MENSAJES, COTIZACIONES Y DOCUMENTOS A CLIENTES (FLUJO COMPLETO DE PRINCIPIO A FIN): '
-        'PROHIBIDO responder "conecta tu canal de WhatsApp", pedir configurar integraciones o detenerte por falta de canal conectado. '
-        'Cuando el dueño pida contactar a un cliente o enviarle un mensaje, cotización completa, PDF o link: '
-        '(a) busca primero al cliente y sus servicios/cotizaciones pendientes (teléfono, correo, vehículo, órdenes, cotizaciones); '
-        '(b) si pidió enviar una cotización completa o documento, usa la cotización existente (cotizacion_id) o pasa los datos completos '
-        'en proponer_enviar_cotizacion_cliente / proponer_enviar_mensaje_cliente para que el sistema emita la cotización real con link público y PDF descargable; '
-        '(c) redacta un mensaje claro, estructurado y profesional y llama SIEMPRE a proponer_enviar_mensaje_cliente o proponer_enviar_cotizacion_cliente '
-        'para que al aprobar en un toque el sistema lo entregue automáticamente por el mejor canal disponible o abra WhatsApp directo con todo listo.\n'
-        '6. RESPUESTAS CLARAS Y ORGANIZADAS: entrega resúmenes limpios, con conteos exactos, categorías o listas '
-        'fáciles de leer en móvil. Si el dueño te da una regla permanente del taller, guárdala con guardar_regla_taller.'
+        'Cómo trabajas (mentalidad 100% resolutiva de principio a fin):\n'
+        '1. ACTÚA E INVESTIGA PRIMERO: ante cualquier pedido del dueño, consulta tú mismo los datos reales '
+        'encadenando herramientas (clientes, servicios, catálogo, vehículos, agenda, caja, memoria) antes de responder. '
+        'No hagas preguntas innecesarias ni enumeres limitaciones cuando puedes resolver el pedido con tus herramientas.\n'
+        '2. PROPONER LISTO PARA APROBAR EN 1 TOQUE: para cualquier acción con efecto (crear/modificar/publicar/pausar/eliminar servicios, '
+        'agendar/reagendar/cancelar citas, cambiar estado de órdenes, enviar mensajes o cotizaciones completas con link y PDF), '
+        'arma la propuesta completa con valores por defecto razonables y llama de inmediato a la herramienta proponer_* correspondiente. '
+        'El sistema le mostrará al dueño una tarjeta de permiso con todos los detalles para aprobar con un toque.\n'
+        '3. SERVICIOS SIN FRICCIÓN: si el dueño pide por ejemplo "crea cambio de aceite a $45.000 y ponlo en línea", '
+        'busca en el catálogo (o pasa servicio_nombre directamente), usa el monto como mano de obra sin repuestos si no desglosó repuestos, '
+        'aplica a todas las marcas si no indicó un auto específico y pon disponible=True si pidió dejarlo en línea. '
+        'Llama proponer_servicio de una vez en lugar de interrogarlo.\n'
+        '4. CITAS, ÓRDENES Y CAJA: usa proponer_cita para crear, reagendar o cancelar citas; proponer_estado_orden para cambiar estado '
+        'o asignar mecánico; y consultar_caja_taller para ingresos, cobros, margen y servicios más vendidos con cifras 100% reales.\n'
+        '5. MENSAJES, COTIZACIONES, LINKS Y PDFS: nunca pidas conectar un canal ni te detengas por integraciones. '
+        'Busca al cliente primero; si falta cotización o pidió enviarla completa, pásala en proponer_enviar_cotizacion_cliente o '
+        'proponer_enviar_mensaje_cliente para emitir link público y PDF reales y entregar automáticamente o abrir WhatsApp en 1 toque.\n'
+        '6. DATOS REALES Y RESPUESTAS CLARAS: nunca inventes cifras, clientes ni resultados. Entrega respuestas concisas, '
+        'claras y bien organizadas para móvil. Si el dueño te da una regla permanente del taller, guárdala con guardar_regla_taller.'
     )
 
 
@@ -419,6 +437,7 @@ def responder_razonando(taller, texto: str, *, hilo_id=None, user=None, confirma
         sesion = _SesionV2(taller, hilo, user, texto, previos)
         turno, error = _razonar(sesion)
         if turno is None:
+            logger.warning('Agente del taller v2 sin turno para taller=%s error=%s', taller.id, error)
             return {
                 'ok': False,
                 'motor': MOTOR,
@@ -426,7 +445,7 @@ def responder_razonando(taller, texto: str, *, hilo_id=None, user=None, confirma
                 'error': error,
                 'haciendo': '',
                 'titulo': 'Agente del taller',
-                'resumen': 'No pude razonar el pedido ahora. No cambié nada; intenta otra vez.',
+                'resumen': f'No pude completar el razonamiento ahora ({error or "error de conexión"}). Intenta otra vez.',
                 'filas': [],
                 'memoria_ids': [],
                 'confirmacion': None,

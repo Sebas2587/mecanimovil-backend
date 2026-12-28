@@ -54,12 +54,15 @@ HERRAMIENTAS_LECTURA = {
     'buscar_vehiculo': 'Busqué marca y modelo de vehículo',
     'buscar_precios_mercado': 'Consulté precios de repuestos y referencias',
     'consultar_operacion_taller': 'Revisé la operación del taller',
+    'consultar_caja_taller': 'Consulté la caja e ingresos reales del taller',
     'leer_memoria_taller': 'Leí las reglas y memoria del taller',
     'guardar_regla_taller': 'Guardé una regla operativa del taller',
 }
 
 HERRAMIENTAS_PROPUESTA = {
     'proponer_servicio': 'Preparé permiso para cambiar un servicio',
+    'proponer_cita': 'Preparé permiso para gestionar una cita en la agenda',
+    'proponer_estado_orden': 'Preparé permiso para actualizar una orden',
     'proponer_enviar_mensaje_cliente': 'Preparé permiso para enviar mensaje al cliente',
     'proponer_enviar_cotizacion_cliente': 'Preparé permiso para emitir y enviar la cotización al cliente',
     'proponer_gestionar_caso': 'Preparé permiso para gestionar un caso del taller',
@@ -176,9 +179,27 @@ FUNCTION_DECLARATIONS: list[dict[str, Any]] = [
         },
     },
     {
+        'name': 'consultar_caja_taller',
+        'description': (
+            'Consulta ingresos, cobros brutos y netos, reembolsos, margen de repuestos, '
+            'citas cobradas/pendientes y servicios más vendidos reales del taller.'
+        ),
+        'parameters': {
+            'type': 'OBJECT',
+            'properties': {
+                'periodo': {
+                    'type': 'STRING',
+                    'enum': ['hoy', 'semana', 'mes'],
+                    'description': 'Período rápido a consultar (default: mes).',
+                },
+                'desde': {'type': 'STRING', 'description': 'Fecha inicio opcional YYYY-MM-DD.'},
+                'hasta': {'type': 'STRING', 'description': 'Fecha fin opcional YYYY-MM-DD.'},
+            },
+        },
+    },
+    {
         'name': 'leer_memoria_taller',
         'description': 'Lee las reglas operativas y correcciones guardadas para este taller.',
-        'parameters': {'type': 'OBJECT', 'properties': {}},
     },
     {
         'name': 'guardar_regla_taller',
@@ -194,19 +215,24 @@ FUNCTION_DECLARATIONS: list[dict[str, Any]] = [
     {
         'name': 'proponer_servicio',
         'description': (
-            'Prepara una propuesta con permiso explícito para CREAR, MODIFICAR, PUBLICAR (poner en línea) '
-            'o PAUSAR un servicio del taller. NO guarda nada hasta que el dueño confirme.'
+            'Prepara una propuesta con permiso explícito para CREAR, MODIFICAR, PUBLICAR (poner en línea), '
+            'PAUSAR o ELIMINAR un servicio del taller. Acepta tanto IDs como nombres (servicio_nombre, marca_nombre, '
+            'modelo_nombre) y precio total o mano de obra en CLP. NO guarda nada hasta que el dueño confirme.'
         ),
         'parameters': {
             'type': 'OBJECT',
             'properties': {
-                'accion': {'type': 'STRING', 'enum': ['crear', 'modificar', 'publicar', 'pausar']},
-                'oferta_id': {'type': 'INTEGER', 'description': 'ID de OfertaServicio (modificar/publicar/pausar).'},
-                'servicio_id': {'type': 'INTEGER', 'description': 'ID de Servicio del catálogo (crear).'},
+                'accion': {'type': 'STRING', 'enum': ['crear', 'modificar', 'publicar', 'pausar', 'eliminar']},
+                'oferta_id': {'type': 'INTEGER', 'description': 'ID de OfertaServicio si se conoce.'},
+                'servicio_id': {'type': 'INTEGER', 'description': 'ID de Servicio del catálogo si se conoce.'},
+                'servicio_nombre': {'type': 'STRING', 'description': 'Nombre del servicio (ej. Cambio de aceite, Afinamiento).'},
                 'marca_id': {'type': 'INTEGER', 'description': 'ID de MarcaVehiculo (opcional).'},
+                'marca_nombre': {'type': 'STRING', 'description': 'Nombre de marca de vehículo (opcional, ej. Toyota).'},
                 'modelo_id': {'type': 'INTEGER', 'description': 'ID de Modelo (opcional).'},
-                'con_repuestos': {'type': 'BOOLEAN', 'description': 'True si incluye repuestos.'},
+                'modelo_nombre': {'type': 'STRING', 'description': 'Nombre de modelo de vehículo (opcional, ej. Yaris).'},
+                'con_repuestos': {'type': 'BOOLEAN', 'description': 'True solo si se especifican repuestos; default false si se dio un precio único.'},
                 'mano_obra_clp': {'type': 'INTEGER', 'description': 'Valor mano de obra sin IVA en CLP.'},
+                'precio_total_clp': {'type': 'INTEGER', 'description': 'Precio total en CLP si el dueño dio un monto único.'},
                 'repuestos': {
                     'type': 'ARRAY',
                     'items': {
@@ -222,6 +248,55 @@ FUNCTION_DECLARATIONS: list[dict[str, Any]] = [
                 'disponible': {'type': 'BOOLEAN', 'description': 'True para dejar en línea, false para pausado.'},
             },
             'required': ['accion'],
+        },
+    },
+    {
+        'name': 'proponer_cita',
+        'description': (
+            'Prepara una propuesta con permiso explícito para CREAR una cita nueva en la agenda del taller, '
+            'REAGENDAR una cita existente o CANCELAR una cita. NO modifica la agenda hasta que el dueño confirme.'
+        ),
+        'parameters': {
+            'type': 'OBJECT',
+            'properties': {
+                'accion': {'type': 'STRING', 'enum': ['crear', 'reagendar', 'cancelar']},
+                'cita_id': {'type': 'INTEGER', 'description': 'ID de CitaAgendaPersonal (para reagendar o cancelar).'},
+                'cliente_nombre': {'type': 'STRING', 'description': 'Nombre del cliente.'},
+                'telefono': {'type': 'STRING', 'description': 'Teléfono del cliente (opcional).'},
+                'servicio_nombre': {'type': 'STRING', 'description': 'Nombre del servicio a realizar.'},
+                'fecha': {'type': 'STRING', 'description': 'Fecha YYYY-MM-DD.'},
+                'hora': {'type': 'STRING', 'description': 'Hora HH:MM (formato 24h).'},
+                'duracion_minutos': {'type': 'INTEGER', 'description': 'Duración estimada en minutos (default 60).'},
+                'modalidad': {'type': 'STRING', 'enum': ['taller', 'domicilio']},
+                'vehiculo_marca': {'type': 'STRING'},
+                'vehiculo_modelo': {'type': 'STRING'},
+                'vehiculo_patente': {'type': 'STRING'},
+                'vehiculo_anio': {'type': 'INTEGER'},
+                'descripcion': {'type': 'STRING'},
+                'precio_referencia_clp': {'type': 'INTEGER'},
+            },
+            'required': ['accion'],
+        },
+    },
+    {
+        'name': 'proponer_estado_orden',
+        'description': (
+            'Prepara una propuesta con permiso explícito para cambiar el estado de una orden de servicio '
+            '(confirmado, en_proceso, completado, cancelado) y/o asignar un mecánico del equipo.'
+        ),
+        'parameters': {
+            'type': 'OBJECT',
+            'properties': {
+                'orden_id': {'type': 'INTEGER', 'description': 'ID de la orden si se conoce.'},
+                'cliente_nombre': {'type': 'STRING', 'description': 'Nombre del cliente si no se conoce orden_id.'},
+                'patente': {'type': 'STRING', 'description': 'Patente del vehículo si no se conoce orden_id.'},
+                'nuevo_estado': {
+                    'type': 'STRING',
+                    'enum': ['confirmado', 'aceptada_por_proveedor', 'en_proceso', 'completado', 'cancelado'],
+                },
+                'miembro_taller_id': {'type': 'INTEGER', 'description': 'ID de MiembroTaller a asignar (opcional).'},
+                'mecanico_nombre': {'type': 'STRING', 'description': 'Nombre del mecánico a asignar (opcional).'},
+            },
         },
     },
     {
@@ -1044,10 +1119,95 @@ def _error_serializer(errores) -> str:
     return str(errores or 'Datos inválidos.')
 
 
-def _precio_respaldado(valor: int, cifras_permitidas: set[int]) -> bool:
-    if valor in cifras_permitidas:
-        return True
-    return any(abs(valor - c) <= 50 for c in cifras_permitidas)
+def _precio_respaldado(valor: int, cifras_permitidas: set[int], *, total_propuesto: int = 0) -> bool:
+    if not (_PRECIO_MIN <= valor <= _PRECIO_MAX):
+        return False
+    if not cifras_permitidas:
+        return False
+    for c in cifras_permitidas:
+        if abs(valor - c) <= 50:
+            return True
+        # Permite precio neto (sin IVA 19%) derivado de un monto con IVA dado por el dueño
+        neto = int(round(c / 1.19))
+        if abs(valor - neto) <= 150:
+            return True
+        if total_propuesto and (abs(total_propuesto - c) <= 50 or abs(total_propuesto - neto) <= 150):
+            return True
+    return False
+
+
+def _resolver_servicio_catalogo(servicio_id: Any, servicio_nombre: str):
+    from mecanimovilapp.apps.servicios.models import CategoriaServicio, Servicio
+
+    sid = entero(servicio_id)
+    if sid:
+        srv = Servicio.objects.filter(id=sid).first()
+        if srv is not None:
+            return srv
+
+    nombre = (servicio_nombre or '').strip()
+    if not nombre:
+        return None
+
+    p_nombre = plano(nombre)
+    # 1. Match exacto normalizado o icontains directo
+    candidatos = list(Servicio.objects.filter(nombre__icontains=nombre)[:20])
+    for s in candidatos:
+        if plano(s.nombre) == p_nombre:
+            return s
+    if candidatos:
+        return candidatos[0]
+
+    # 2. Match por palabras clave
+    tokens = [t for t in re.split(r'\s+', p_nombre) if len(t) >= 3 and t not in {'de', 'del', 'para', 'con', 'sin', 'por', 'los', 'las'}]
+    if tokens:
+        mejor, mejor_score = None, 0
+        for s in Servicio.objects.all().only('id', 'nombre')[:400]:
+            p_s = plano(s.nombre)
+            score = sum(1 for t in tokens if t in p_s)
+            if score > mejor_score:
+                mejor, mejor_score = s, score
+        if mejor is not None and mejor_score >= max(1, (len(tokens) + 1) // 2):
+            return mejor
+
+    # 3. Si no existe en catálogo global, lo creamos limpiamente para no bloquear al taller.
+    srv = Servicio.objects.create(nombre=nombre[:255], descripcion=f'Servicio creado para taller: {nombre[:200]}')
+    cat = CategoriaServicio.objects.order_by('orden', 'id').first()
+    if cat is not None:
+        srv.categorias.add(cat)
+    return srv
+
+
+def _resolver_marca_modelo(args: dict[str, Any], oferta=None):
+    from mecanimovilapp.apps.vehiculos.models import MarcaVehiculo, Modelo
+
+    marca_id = args.get('marca_id') if 'marca_id' in args else None
+    modelo_id = args.get('modelo_id') if 'modelo_id' in args else None
+    marca_nombre = str(args.get('marca_nombre') or '').strip()
+    modelo_nombre = str(args.get('modelo_nombre') or '').strip()
+
+    marca = None
+    if marca_id:
+        marca = MarcaVehiculo.objects.filter(id=entero(marca_id)).first()
+    elif marca_nombre:
+        marca = MarcaVehiculo.objects.filter(nombre__icontains=marca_nombre).order_by('nombre').first()
+    elif oferta is not None and 'marca_id' not in args and not marca_nombre:
+        marca = oferta.marca_vehiculo_seleccionada
+
+    modelo = None
+    if modelo_id:
+        modelo = Modelo.objects.filter(id=entero(modelo_id)).first()
+    elif modelo_nombre:
+        qs_m = Modelo.objects.filter(nombre__icontains=modelo_nombre)
+        if marca is not None:
+            qs_m = qs_m.filter(marca=marca)
+        modelo = qs_m.order_by('nombre').first()
+        if modelo is not None and marca is None:
+            marca = modelo.marca
+    elif oferta is not None and 'modelo_id' not in args and not modelo_nombre:
+        modelo = oferta.modelo_vehiculo_seleccionado
+
+    return marca, modelo
 
 
 def proponer_servicio(
@@ -1057,16 +1217,17 @@ def proponer_servicio(
     *,
     cifras_permitidas: set[int],
 ) -> dict[str, Any] | tuple[dict[str, Any], str, list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
-    from mecanimovilapp.apps.servicios.models import OfertaServicio, Servicio
+    from mecanimovilapp.apps.servicios.models import OfertaServicio
     from mecanimovilapp.apps.servicios.serializers import OfertaServicioProveedorSerializer
-    from mecanimovilapp.apps.vehiculos.models import MarcaVehiculo, Modelo
 
     if not usuario_puede(user, 'servicios.gestionar'):
         return {'error': 'Este usuario no tiene permiso para gestionar servicios.'}
 
     accion = plano(str(args.get('accion') or 'crear'))
     oferta_id = args.get('oferta_id')
+    servicio_nombre = str(args.get('servicio_nombre') or '').strip()
     oferta = None
+
     if oferta_id is not None:
         oferta = (
             OfertaServicio.objects.filter(taller=taller, id=entero(oferta_id))
@@ -1076,9 +1237,20 @@ def proponer_servicio(
         if oferta is None:
             return {'error': 'No encontré esa oferta en este taller.'}
 
+    # Si no se pasó oferta_id en publicar/pausar/eliminar/modificar, resolvemos por nombre o servicio_id.
+    if oferta is None and accion in ('publicar', 'pausar', 'eliminar', 'modificar'):
+        qs_of = OfertaServicio.objects.filter(taller=taller).select_related(
+            'servicio', 'marca_vehiculo_seleccionada', 'modelo_vehiculo_seleccionado',
+        )
+        sid = entero(args.get('servicio_id'))
+        if sid:
+            oferta = qs_of.filter(servicio_id=sid).first()
+        elif servicio_nombre:
+            oferta = qs_of.filter(servicio__nombre__icontains=servicio_nombre).first()
+
     if accion in ('publicar', 'pausar'):
         if oferta is None:
-            return {'error': f'Para {accion} necesito el oferta_id del servicio.'}
+            return {'error': f'No encontré el servicio para {accion}. Indica su oferta_id o servicio_nombre.'}
         nuevo_estado = accion == 'publicar'
         verbo = 'Poner en línea' if nuevo_estado else 'Pausar'
         vehiculo = ' '.join(
@@ -1102,7 +1274,7 @@ def proponer_servicio(
             'disponible': nuevo_estado,
             'nombre': oferta.servicio.nombre,
         }
-        resumen = f'{verbo} «{oferta.servicio.nombre}» ({vehiculo}). No he cambiado nada: confirma para aplicarlo.'
+        resumen = f'{verbo} «{oferta.servicio.nombre}» ({vehiculo}). Confirma para aplicarlo.'
         confirmacion = {'etiqueta': f'Sí, {verbo.lower()}', 'tipo': 'accion'}
         permiso = {
             'tipo': 'servicio',
@@ -1115,21 +1287,45 @@ def proponer_servicio(
         }
         return propuesta, resumen, filas, confirmacion, permiso
 
+    if accion == 'eliminar':
+        if oferta is None:
+            return {'error': 'No encontré el servicio a eliminar. Indica su oferta_id o servicio_nombre.'}
+        vehiculo = ' '.join(
+            x for x in [
+                getattr(oferta.marca_vehiculo_seleccionada, 'nombre', ''),
+                getattr(oferta.modelo_vehiculo_seleccionado, 'nombre', ''),
+            ] if x
+        ) or 'Todas las marcas'
+        filas = [
+            {'id': 'servicio', 'titulo': oferta.servicio.nombre, 'detalle': vehiculo, 'meta': clp(oferta.precio_publicado_cliente)},
+            {'id': 'accion', 'titulo': 'Acción', 'detalle': 'Eliminar servicio del catálogo del taller', 'meta': 'Eliminar'},
+        ]
+        propuesta = {
+            'accion': 'servicio_eliminar',
+            'oferta_id': oferta.id,
+            'nombre': oferta.servicio.nombre,
+        }
+        resumen = f'Eliminar «{oferta.servicio.nombre}» ({vehiculo}) de tus servicios. Confirma para aplicarlo.'
+        confirmacion = {'etiqueta': 'Sí, eliminar servicio', 'tipo': 'accion'}
+        permiso = {
+            'tipo': 'servicio',
+            'titulo': f'Eliminar servicio: {oferta.servicio.nombre}',
+            'accion_etiqueta': confirmacion['etiqueta'],
+            'resumen': resumen,
+            'envio_automatico': True,
+            'canal': 'Catálogo del taller',
+            'detalles': filas,
+        }
+        return propuesta, resumen, filas, confirmacion, permiso
+
     if accion == 'modificar' and oferta is None:
-        return {'error': 'Para modificar un servicio necesito su oferta_id.'}
+        return {'error': 'No encontré ese servicio en tu taller para modificarlo.'}
 
-    servicio = oferta.servicio if oferta else Servicio.objects.filter(id=entero(args.get('servicio_id'))).first()
+    servicio = oferta.servicio if oferta else _resolver_servicio_catalogo(args.get('servicio_id'), servicio_nombre)
     if servicio is None:
-        return {'error': 'Falta un servicio_id válido del catálogo. Usa buscar_catalogo_servicios primero.'}
+        return {'error': 'Indica el nombre o ID del servicio que quieres crear.'}
 
-    marca_id = args.get('marca_id') if 'marca_id' in args else (oferta.marca_vehiculo_seleccionada_id if oferta else None)
-    modelo_id = args.get('modelo_id') if 'modelo_id' in args else (oferta.modelo_vehiculo_seleccionado_id if oferta else None)
-    marca = MarcaVehiculo.objects.filter(id=entero(marca_id)).first() if marca_id else None
-    modelo = Modelo.objects.filter(id=entero(modelo_id)).first() if modelo_id else None
-    if marca_id and marca is None:
-        return {'error': 'marca_id no existe.'}
-    if modelo_id and modelo is None:
-        return {'error': 'modelo_id no existe.'}
+    marca, modelo = _resolver_marca_modelo(args, oferta=oferta)
     if modelo and marca and modelo.marca_id != marca.id:
         return {'error': 'Ese modelo no corresponde a esa marca.'}
 
@@ -1144,33 +1340,13 @@ def proponer_servicio(
         .first()
     )
     if duplicada is not None:
-        return {
-            'error': f'Ya existe ese servicio (oferta_id={duplicada.id}). Pregunta si quiere modificarlo.',
-            'oferta_existente_id': duplicada.id,
-        }
-
-    con_repuestos = args.get('con_repuestos')
-    if con_repuestos is None:
-        con_repuestos = (oferta.tipo_servicio == 'con_repuestos') if oferta else bool(servicio.requiere_repuestos)
-    con_repuestos = bool(con_repuestos)
-
-    mano_dada = args.get('mano_obra_clp') is not None
-    mano = entero(args.get('mano_obra_clp')) if mano_dada else (entero(oferta.costo_mano_de_obra_sin_iva) if oferta else 0)
-    if mano < _PRECIO_MIN or mano > _PRECIO_MAX:
-        return {'error': 'Falta el valor de mano de obra en pesos chilenos. Pregúntalo al dueño.'}
-    if mano_dada and not _precio_respaldado(mano, cifras_permitidas):
-        return {
-            'error': (
-                f'La mano de obra {clp(mano)} no aparece en lo que dijo el dueño ni en los precios '
-                'consultados. Pregunta el valor antes de proponer.'
-            ),
-        }
+        # En vez de bloquear al dueño, actualizamos la oferta existente directamente en la propuesta.
+        oferta = duplicada
 
     repuestos_arg = args.get('repuestos') if isinstance(args.get('repuestos'), list) else None
     lineas: list[dict[str, Any]] = []
-    if con_repuestos:
-        fuente = repuestos_arg if repuestos_arg is not None else (oferta.repuestos_seleccionados if oferta else [])
-        for r in fuente[:_MAX_REPUESTOS]:
+    if repuestos_arg:
+        for r in repuestos_arg[:_MAX_REPUESTOS]:
             if not isinstance(r, dict):
                 continue
             nombre_r = str(r.get('nombre') or '').strip()[:120]
@@ -1178,16 +1354,48 @@ def proponer_servicio(
             cantidad_r = max(1, min(20, entero(r.get('cantidad', 1)) or 1))
             if not nombre_r or precio_r < _PRECIO_MIN or precio_r > _PRECIO_MAX:
                 return {'error': 'Cada repuesto necesita nombre y precio válido en CLP.'}
-            if repuestos_arg is not None and not _precio_respaldado(precio_r, cifras_permitidas):
-                return {
-                    'error': (
-                        f'El precio {clp(precio_r)} de «{nombre_r}» no salió de una consulta ni lo '
-                        'indicó el dueño. Búscalo o pregúntalo antes de proponer.'
-                    ),
-                }
             lineas.append({'nombre': nombre_r, 'precio': precio_r, 'cantidad': cantidad_r})
-        if not lineas:
-            return {'error': 'Falta indicar qué repuestos incluye y sus precios (o si es sin repuestos).'}
+
+    con_repuestos_arg = args.get('con_repuestos')
+    if lineas:
+        con_repuestos = True
+    elif con_repuestos_arg is False:
+        con_repuestos = False
+    elif con_repuestos_arg is True and oferta is not None and oferta.repuestos_seleccionados:
+        con_repuestos = True
+        for r in oferta.repuestos_seleccionados[:_MAX_REPUESTOS]:
+            if isinstance(r, dict) and r.get('nombre') and entero(r.get('precio', r.get('precio_clp'))) >= _PRECIO_MIN:
+                lineas.append({
+                    'nombre': str(r.get('nombre'))[:120],
+                    'precio': entero(r.get('precio', r.get('precio_clp'))),
+                    'cantidad': max(1, min(20, entero(r.get('cantidad', 1)) or 1)),
+                })
+    else:
+        # Si el dueño dio un precio único sin desglosar repuestos, proponemos sin_repuestos en 1 toque.
+        con_repuestos = False
+
+    total_repuestos = sum(l['precio'] * l['cantidad'] for l in lineas) if con_repuestos else 0
+
+    mano_dada = args.get('mano_obra_clp') is not None
+    total_dado = args.get('precio_total_clp') is not None
+    if mano_dada:
+        mano = entero(args.get('mano_obra_clp'))
+    elif total_dado:
+        mano = max(0, entero(args.get('precio_total_clp')) - total_repuestos)
+    elif oferta is not None:
+        mano = entero(oferta.costo_mano_de_obra_sin_iva)
+    else:
+        mano = 0
+
+    if mano < _PRECIO_MIN or mano > _PRECIO_MAX:
+        return {'error': 'Indica el precio en pesos chilenos (CLP) para proponer el servicio.'}
+    if (mano_dada or total_dado) and not _precio_respaldado(mano, cifras_permitidas, total_propuesto=mano + total_repuestos):
+        return {
+            'error': (
+                f'El monto {clp(mano)} no aparece en lo que indicó el dueño ni en las referencias consultadas. '
+                'Pregunta el precio al dueño antes de proponer.'
+            ),
+        }
 
     datos: dict[str, Any] = {
         'servicio': servicio.id,
@@ -1195,15 +1403,13 @@ def proponer_servicio(
         'costo_mano_de_obra_sin_iva': mano,
         'marca_vehiculo_seleccionada': marca.id if marca else None,
         'modelo_vehiculo_seleccionado': modelo.id if modelo else None,
+        'repuestos_seleccionados': lineas if con_repuestos else [],
+        'costo_repuestos_sin_iva': total_repuestos,
     }
-    if con_repuestos:
-        datos['repuestos_seleccionados'] = lineas
-        datos['costo_repuestos_sin_iva'] = sum(l['precio'] * l['cantidad'] for l in lineas)
-    else:
-        datos['repuestos_seleccionados'] = []
-        datos['costo_repuestos_sin_iva'] = 0
     if isinstance(args.get('disponible'), bool):
         datos['disponible'] = args['disponible']
+    elif oferta is None:
+        datos['disponible'] = True
 
     serializer = OfertaServicioProveedorSerializer(
         instance=oferta,
@@ -1214,7 +1420,6 @@ def proponer_servicio(
     if not serializer.is_valid():
         return {'error': _error_serializer(serializer.errors)}
 
-    total_repuestos = datos['costo_repuestos_sin_iva']
     vehiculo = ' '.join(x for x in [getattr(marca, 'nombre', ''), getattr(modelo, 'nombre', '')] if x) or 'Todas las marcas'
     filas = [
         {'id': 'servicio', 'titulo': servicio.nombre, 'detalle': vehiculo, 'meta': ''},
@@ -1233,7 +1438,7 @@ def proponer_servicio(
         'datos': datos,
         'nombre': servicio.nombre,
     }
-    resumen = f'{verbo} «{servicio.nombre}» ({vehiculo}). Total sin IVA {clp(mano + total_repuestos)}. No he guardado nada: confirma para aplicarlo.'
+    resumen = f'{verbo} «{servicio.nombre}» ({vehiculo}). Total sin IVA {clp(mano + total_repuestos)}. Confirma para aplicarlo.'
     confirmacion = {'etiqueta': 'Sí, guardar cambios' if oferta else 'Sí, crear servicio', 'tipo': 'accion'}
     permiso = {
         'tipo': 'servicio',
@@ -1456,12 +1661,23 @@ def proponer_gestionar_caso(
 
 
 def ejecutar_propuesta(taller, hilo, propuesta: dict[str, Any], user) -> dict[str, Any]:
+    from mecanimovilapp.apps.agente_ia.services.agente_dueno_operacion import (
+        ejecutar_cita,
+        ejecutar_estado_orden,
+    )
+
     accion = propuesta.get('accion')
 
     if accion == 'servicio_estado':
         return _ejecutar_servicio_estado(taller, propuesta, user)
+    if accion == 'servicio_eliminar':
+        return _ejecutar_servicio_eliminar(taller, propuesta, user)
     if accion == 'servicio':
         return _ejecutar_servicio(taller, propuesta, user)
+    if accion in ('cita_crear', 'cita_reagendar', 'cita_cancelar'):
+        return ejecutar_cita(taller, propuesta, user)
+    if accion == 'orden_estado':
+        return ejecutar_estado_orden(taller, propuesta, user)
     if accion == 'mensaje':
         return _ejecutar_mensaje(taller, hilo, propuesta, user)
     if accion == 'caso':
@@ -1469,6 +1685,34 @@ def ejecutar_propuesta(taller, hilo, propuesta: dict[str, Any], user) -> dict[st
         return _confirmar(taller, hilo, propuesta.get('pendiente') or {}, user, _leer_correcciones(taller))
 
     return {'titulo': 'Sin cambios', 'resumen': 'No reconocí la acción pendiente. No cambié nada.'}
+
+
+def _ejecutar_servicio_eliminar(taller, propuesta: dict[str, Any], user) -> dict[str, Any]:
+    from mecanimovilapp.apps.servicios.models import OfertaServicio
+
+    if not usuario_puede(user, 'servicios.gestionar'):
+        return {'titulo': 'Sin permiso', 'resumen': 'No tienes permiso para gestionar servicios.'}
+    oferta = OfertaServicio.objects.filter(taller=taller, id=propuesta.get('oferta_id')).first()
+    if oferta is None:
+        return {'titulo': 'No se pudo eliminar', 'resumen': 'Ese servicio ya no existe en el taller.'}
+    nombre = propuesta.get('nombre') or oferta.servicio.nombre
+    try:
+        oferta.delete()
+        return {
+            'haciendo': 'Eliminé el servicio del taller',
+            'titulo': 'Servicio eliminado',
+            'resumen': f'Listo: eliminé «{nombre}» de tus servicios.',
+            'filas': [{'id': 'servicio', 'titulo': nombre, 'detalle': 'Eliminado', 'meta': ''}],
+        }
+    except Exception:
+        oferta.disponible = False
+        oferta.save(update_fields=['disponible'])
+        return {
+            'haciendo': 'Pausé el servicio (tenía historial asociado)',
+            'titulo': 'Servicio pausado',
+            'resumen': f'«{nombre}» tiene órdenes o citas históricas, así que lo dejé pausado (fuera de línea).',
+            'filas': [{'id': f'oferta:{oferta.id}', 'titulo': nombre, 'detalle': 'Pausado', 'meta': ''}],
+        }
 
 
 def _ejecutar_servicio_estado(taller, propuesta: dict[str, Any], user) -> dict[str, Any]:
@@ -1546,3 +1790,10 @@ def _ejecutar_mensaje(taller, hilo, propuesta: dict[str, Any], user) -> dict[str
         user,
         resolver_conversacion_fn=_resolver_conversacion_cliente,
     )
+
+
+from mecanimovilapp.apps.agente_ia.services.agente_dueno_operacion import (  # noqa: E402, F401
+    consultar_caja_taller,
+    proponer_cita,
+    proponer_estado_orden,
+)

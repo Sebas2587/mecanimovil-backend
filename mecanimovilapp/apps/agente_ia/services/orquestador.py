@@ -1351,9 +1351,9 @@ def _extraer_turno_herramientas(body: dict[str, Any]) -> dict[str, Any] | None:
     for part in parts:
         if not isinstance(part, dict):
             continue
-        # Conservamos la parte para el historial multi-turno (incluye thoughtSignature si viene).
-        if part.get('functionCall') or not part.get('thought'):
-            model_parts.append(part)
+        # Conservamos TODAS las partes válidas verbatim para el historial multi-turno
+        # (Gemini 2.5/3.x exige reenviar thought y thoughtSignature intactos con functionCall).
+        model_parts.append(part)
         fc = part.get('functionCall')
         if isinstance(fc, dict) and fc.get('name'):
             raw_args = fc.get('args')
@@ -1446,12 +1446,13 @@ def _llamar_gemini_con_herramientas(
                 usar_thinking = False
                 continue
 
-            ultimo_error = f'Gemini HTTP {resp.status_code}'
+            detalle_err = (resp.text or '').strip()[:400]
+            ultimo_error = f'Gemini HTTP {resp.status_code}: {detalle_err[:180]}' if detalle_err else f'Gemini HTTP {resp.status_code}'
             logger.warning(
                 'Gemini tools HTTP %s model=%s body=%s',
                 resp.status_code,
                 modelo,
-                (resp.text or '')[:300],
+                detalle_err,
             )
             if resp.status_code in (429, 503) and mi < len(modelos) - 1:
                 logger.warning(
