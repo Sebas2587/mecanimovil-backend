@@ -436,22 +436,22 @@ class AgenteIaViewSet(viewsets.ViewSet):
         historial = request.data.get('historial') or []
         if not isinstance(historial, list):
             historial = []
-        if request.data.get('modo') == 'razonamiento':
-            from mecanimovilapp.apps.agente_ia.services.agente_dueno_razonador import responder_razonando
-            return Response(responder_razonando(
+        if request.data.get('modo') == 'legacy':
+            from mecanimovilapp.apps.agente_ia.services.agente_dueno import responder_agente_dueno
+            return Response(responder_agente_dueno(
                 taller,
                 texto,
-                hilo_id=request.data.get('hilo_id'),
-                user=request.user,
-                confirmar=request.data.get('confirmar'),
+                historial[:16],
+                request.data.get('hilo_id'),
+                request.user,
             ))
-        from mecanimovilapp.apps.agente_ia.services.agente_dueno import responder_agente_dueno
-        return Response(responder_agente_dueno(
+        from mecanimovilapp.apps.agente_ia.services.agente_dueno_razonador import responder_razonando
+        return Response(responder_razonando(
             taller,
             texto,
-            historial[:16],
-            request.data.get('hilo_id'),
-            request.user,
+            hilo_id=request.data.get('hilo_id'),
+            user=request.user,
+            confirmar=request.data.get('confirmar'),
         ))
 
     @action(detail=False, methods=['get'], url_path='dueno/hilos')

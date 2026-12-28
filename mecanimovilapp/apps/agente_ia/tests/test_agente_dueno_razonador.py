@@ -439,4 +439,173 @@ class AgenteRazonadorV2Tests(TestCase):
     def test_prompt_prohibe_pedir_conectar_canal(self):
         self._decir('Envíale un WhatsApp a Juan', [_dice('Buscando a Juan...')])
         sys_inst = self.modelo.call_args.kwargs['system_instruction']
-        self.assertIn('PROHIBIDO responder "conecta tu canal de WhatsApp"', sys_inst)
+        self.assertIn('nunca pidas conectar un canal', sys_inst.lower())
+
+    def test_endpoint_dueno_sin_modo_usa_motor_v2_por_defecto(self):
+        from rest_framework.test import APIClient
+
+        client = APIClient()
+        client.force_authenticate(user=self.dueno)
+        with patch(MODELO_TOOLS, return_value=_dice('Aquí tienes el resumen del taller.')):
+            resp = client.post('/api/agente-ia/dueno/', {'texto': 'Hola, revisa el taller'}, format='json', secure=True)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data['motor'], 'razonamiento_v2')
+        self.assertIn('resumen del taller', resp.data['resumen'])
+
+    def test_crear_servicio_por_nombre_y_precio_unico_sin_bloqueos(self):
+        from mecanimovilapp.apps.servicios.models import OfertaServicio
+
+        # Incluso si el servicio en catálogo tiene requiere_repuestos=True y solo se da nombre + precio total
+        self.serv_aceite.requiere_repuestos = True
+        self.serv_aceite.save(update_fields=['requiere_repuestos'])
+
+        prop = self._decir(
+            'Crea el servicio de cambio de aceite a $45.000 y ponlo en línea',
+            [_fc(
+                'proponer_servicio',
+                accion='crear',
+                servicio_nombre='Cambio de aceite',
+                precio_total_clp=45000,
+                disponible=True,
+            )],
+        )
+        self.assertIsNotNone(prop['permiso'])
+        self.assertEqual(prop['permiso']['tipo'], 'servicio')
+        self.assertTrue(prop['confirmacion']['token'])
+
+        hecho = self._decir('Sí, dale', [], hilo=prop['hilo_id'], confirmar=prop['confirmacion']['token'])
+        oferta = OfertaServicio.objects.filter(taller=self.taller, servicio=self.serv_aceite).first()
+        self.assertIsNotNone(oferta)
+        self.assertTrue(oferta.disponible)
+        self.assertEqual(int(oferta.costo_mano_de_obra_sin_iva), 45000)
+        self.assertIn('en línea', hecho['resumen'].lower())
+
+    def test_proponer_y_crear_reagendar_cancelar_cita_con_permiso(self):
+        from mecanimovilapp.apps.ordenes.models import CitaAgendaPersonal
+
+        antes = CitaAgendaPersonal.objects.filter(taller=self.taller).count()
+        prop = self._decir(
+            'Agenda a Carlos Soto (+56977778888) para cambio de aceite el 2026-12-30 a las 10:30',
+            [_fc(
+                'proponer_cita',
+                accion='crear',
+                cliente_nombre='Carlos Soto',
+                telefono='+56977778888',
+                servicio_nombre='Cambio de aceite',
+                fecha='2026-12-30',
+                hora='10:30',
+                vehiculo_marca='Toyota',
+                vehiculo_modelo='Corolla',
+            )],
+        )
+        self.assertIsNotNone(prop['permiso'])
+        self.assertEqual(CitaAgendaPersonal.objects.filter(taller=self.taller).count(), antes)
+
+        hecho = self._decir('Sí', [], hilo=prop['hilo_id'], confirmar=prop['confirmacion']['token'])
+        self.assertEqual(CitaAgendaPersonal.objects.filter(taller=self.taller).count(), antes + 1)
+        cita = CitaAgendaPersonal.objects.filter(taller=self.taller, detalle__cliente_nombre='Carlos Soto').first()
+        self.assertIsNotNone(cita)
+        self.assertEqual(cita.fecha_servicio.isoformat(), '2026-12-30')
+        self.assertIn('Carlos Soto', hecho['resumen'])
+
+        # Reagendar la cita creada
+        prop_re = self._decir(
+            'Reagenda la cita de Carlos Soto para el 2026-12-31 a las 11:00',
+            [_fc('proponer_cita', accion='reagendar', cita_id=cita.id, fecha='2026-12-31', hora='11:00')],
+            hilo=prop['hilo_id'],
+        )
+        self._decir('Confirmo', [], hilo=prop['hilo_id'], confirmar=prop_re['confirmacion']['token'])
+        cita.refresh_from_db()
+        self.assertEqual(cita.fecha_servicio.isoformat(), '2026-12-31')
+
+        # Cancelar la cita
+        prop_can = self._decir(
+            'Cancela la cita de Carlos Soto',
+            [_fc('proponer_cita', accion='cancelar', cita_id=cita.id)],
+            hilo=prop['hilo_id'],
+        )
+        self._decir('Sí', [], hilo=prop['hilo_id'], confirmar=prop_can['confirmacion']['token'])
+        cita.refresh_from_db()
+        self.assertEqual(cita.estado, 'cancelada')
+
+    def test_consultar_caja_taller_devuelve_cifras_reales(self):
+        from datetime import date, time
+        from decimal import Decimal
+        from mecanimovilapp.apps.ordenes.models import CitaAgendaPersonal, CitaAgendaPersonalDetalle
+
+        hoy = timezone.localdate()
+        cita = CitaAgendaPersonal.objects.create(
+            taller=self.taller,
+            fecha_servicio=hoy,
+            hora_servicio=time(9, 0),
+            duracion_minutos=60,
+            tipo_servicio='taller',
+            estado='cerrada',
+            cerrada_en=timezone.now(),
+            cobro_estado='anotado',
+            cobro_monto_clp=Decimal('65000'),
+            creado_por=self.dueno,
+        )
+        CitaAgendaPersonalDetalle.objects.create(
+            cita=cita,
+            cliente_nombre='Elena Muñoz',
+            servicio_nombre='Frenos traseros',
+        )
+
+        resp = self._decir(
+            '¿Cuánto llevamos vendido este mes en caja?',
+            [
+                _fc('consultar_caja_taller', periodo='mes'),
+                _dice('Este mes llevas 1 cita cobrada por $65.000 en Frenos traseros.'),
+            ],
+        )
+        self.assertIn('$65.000', resp['resumen'])
+        self.assertTrue(any('caja' in p['texto'].lower() for p in resp['pasos']))
+
+    def test_function_declarations_cumplen_spec_gemini_v1beta_y_thought_signature(self):
+        from mecanimovilapp.apps.agente_ia.services.agente_dueno_herramientas import FUNCTION_DECLARATIONS
+        from mecanimovilapp.apps.agente_ia.services.orquestador import _extraer_turno_herramientas
+
+        tipos_validos = {'STRING', 'NUMBER', 'INTEGER', 'BOOLEAN', 'ARRAY', 'OBJECT'}
+
+        def validar_schema(schema, ruta):
+            self.assertIsInstance(schema, dict, ruta)
+            self.assertNotIn('additionalProperties', schema, f'{ruta}: additionalProperties no soportado en Gemini v1beta')
+            tipo = schema.get('type')
+            self.assertIn(tipo, tipos_validos, f'{ruta}: tipo inválido {tipo}')
+            if tipo == 'OBJECT':
+                props = schema.get('properties')
+                self.assertIsInstance(props, dict, f'{ruta}: OBJECT sin properties')
+                self.assertGreater(len(props), 0, f'{ruta}: OBJECT con properties vacío provoca HTTP 400 en Gemini v1beta')
+                for k, v in props.items():
+                    validar_schema(v, f'{ruta}.{k}')
+            elif tipo == 'ARRAY':
+                self.assertIn('items', schema, f'{ruta}: ARRAY sin items')
+                validar_schema(schema['items'], f'{ruta}[]')
+
+        self.assertGreaterEqual(len(FUNCTION_DECLARATIONS), 14)
+        for decl in FUNCTION_DECLARATIONS:
+            self.assertTrue(decl.get('name'))
+            self.assertTrue(decl.get('description'))
+            if 'parameters' in decl:
+                validar_schema(decl['parameters'], decl['name'])
+
+        # Verifica que _extraer_turno_herramientas preserva thought + thoughtSignature verbatim en model_parts
+        body = {
+            'candidates': [{
+                'content': {
+                    'parts': [
+                        {'thought': True, 'text': 'Voy a consultar caja', 'thoughtSignature': 'sig_abc_123'},
+                        {'functionCall': {'name': 'consultar_caja_taller', 'args': {'periodo': 'mes'}}, 'thoughtSignature': 'sig_fc_456'},
+                    ],
+                },
+            }],
+        }
+        parsed = _extraer_turno_herramientas(body)
+        self.assertIsNotNone(parsed)
+        self.assertEqual(len(parsed['function_calls']), 1)
+        self.assertEqual(parsed['text'], '')
+        self.assertEqual(len(parsed['model_parts']), 2)
+        self.assertEqual(parsed['model_parts'][0]['thoughtSignature'], 'sig_abc_123')
+        self.assertEqual(parsed['model_parts'][1]['thoughtSignature'], 'sig_fc_456')
+
