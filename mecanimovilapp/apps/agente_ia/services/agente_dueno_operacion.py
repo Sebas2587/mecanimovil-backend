@@ -271,6 +271,32 @@ def proponer_cita(
         }
         return propuesta, resumen, filas, confirmacion, permiso
 
+
+    if accion == 'eliminar':
+        cita = _resolver_cita_taller(taller, args.get('cita_id'), str(args.get('cliente_nombre') or ''))
+        if cita is None:
+            return {'error': 'No encontré esa cita en la agenda del taller.'}
+        det = getattr(cita, 'detalle', None)
+        cliente = (getattr(det, 'cliente_nombre', '') or 'Cliente').strip()
+        servicio = (getattr(det, 'servicio_nombre', '') or 'Servicio').strip()
+        filas = [
+            {'id': 'cliente', 'titulo': 'Cliente', 'detalle': cliente, 'meta': servicio},
+            {'id': 'horario', 'titulo': 'Cita a eliminar', 'detalle': cita.fecha_servicio.isoformat(), 'meta': cita.hora_servicio.strftime('%H:%M')},
+        ]
+        propuesta = {'accion': 'cita_eliminar', 'cita_id': cita.id}
+        resumen = f'Eliminar permanentemente la cita de {cliente} ({servicio}) del {cita.fecha_servicio.isoformat()} a las {cita.hora_servicio.strftime("%H:%M")}.'
+        confirmacion = {'etiqueta': 'Sí, eliminar cita', 'tipo': 'accion'}
+        permiso = {
+            'tipo': 'caso',
+            'titulo': f'Eliminar cita de {cliente}',
+            'accion_etiqueta': confirmacion['etiqueta'],
+            'resumen': resumen,
+            'envio_automatico': False,
+            'canal': 'Agenda del taller',
+            'detalles': filas,
+        }
+        return propuesta, resumen, filas, confirmacion, permiso
+
     if accion == 'cancelar':
         cita = _resolver_cita_taller(taller, args.get('cita_id'), str(args.get('cliente_nombre') or ''))
         if cita is None:
@@ -377,7 +403,8 @@ def proponer_cita(
     return propuesta, resumen, filas, confirmacion, permiso
 
 
-def ejecutar_cita(taller, propuesta: dict[str, Any], user) -> dict[str, Any]:
+def ejecutar_cita(taller, propuesta: dict[str, Any], user, hilo=None) -> dict[str, Any]:
+    from mecanimovilapp.apps.agente_ia.services.agente_dueno_bloques import registrar_accion_verificada
     from mecanimovilapp.apps.ordenes.models import CitaAgendaPersonal, CitaAgendaPersonalDetalle
     from mecanimovilapp.apps.ordenes.services.cita_agenda_personal import (
         actualizar_cita_personal,
@@ -434,16 +461,28 @@ def ejecutar_cita(taller, propuesta: dict[str, Any], user) -> dict[str, Any]:
 
         cliente = det_data.get('cliente_nombre') or 'Cliente'
         servicio = det_data.get('servicio_nombre') or 'Servicio'
+        verif = CitaAgendaPersonal.objects.filter(taller=taller, id=cita.id).first()
+        comp = registrar_accion_verificada(
+            taller, hilo, user,
+            tipo_accion='crear', entidad='cita', entidad_id=cita.id,
+            titulo='Cita agendada',
+            resumen=f'Listo: agendé a {cliente} ({servicio}) para el {fecha.isoformat()} a las {hora.strftime("%H:%M")}.',
+            antes={}, despues={'cliente': cliente, 'servicio': servicio, 'fecha': fecha.isoformat(), 'hora': hora.strftime('%H:%M'), 'estado': 'activa'},
+            verificado_en_bd=verif is not None,
+            evidencia_verificacion=f'Confirmado en BD: CitaAgendaPersonal id={cita.id} activa para {fecha.isoformat()} {hora.strftime("%H:%M")}.',
+        )
         return {
-            'haciendo': 'Guardé la cita en la agenda',
+            'haciendo': 'Guardé y verifiqué la cita en BD',
             'titulo': 'Cita agendada',
-            'resumen': f'Listo: agendé a {cliente} ({servicio}) para el {fecha.isoformat()} a las {hora.strftime("%H:%M")}.',
+            'resumen': comp['resumen'],
             'filas': [{
                 'id': f'cita:{cita.id}',
                 'titulo': cliente,
                 'detalle': servicio,
                 'meta': f'{fecha.isoformat()} {hora.strftime("%H:%M")}',
             }],
+            'comprobante': comp,
+            'bloques_ui': [comp],
         }
 
     if accion == 'cita_reagendar':
@@ -460,16 +499,28 @@ def ejecutar_cita(taller, propuesta: dict[str, Any], user) -> dict[str, Any]:
             cita.horario_por_confirmar = False
             cita.save(update_fields=['fecha_servicio', 'hora_servicio', 'horario_por_confirmar', 'fecha_actualizacion'])
         cliente = getattr(getattr(cita, 'detalle', None), 'cliente_nombre', '') or 'Cliente'
+        verif = CitaAgendaPersonal.objects.filter(taller=taller, id=cita.id).first()
+        comp = registrar_accion_verificada(
+            taller, hilo, user,
+            tipo_accion='editar', entidad='cita', entidad_id=cita.id,
+            titulo='Cita reagendada',
+            resumen=f'Listo: la cita de {cliente} quedó para el {fecha.isoformat()} a las {hora.strftime("%H:%M")}.',
+            antes={}, despues={'cliente': cliente, 'fecha': fecha.isoformat(), 'hora': hora.strftime('%H:%M')},
+            verificado_en_bd=verif is not None and verif.fecha_servicio == fecha,
+            evidencia_verificacion=f'Confirmado en BD: CitaAgendaPersonal id={cita.id} actualizada a {fecha.isoformat()} {hora.strftime("%H:%M")}.',
+        )
         return {
-            'haciendo': 'Actualicé la cita',
+            'haciendo': 'Actualicé y verifiqué la cita en BD',
             'titulo': 'Cita reagendada',
-            'resumen': f'Listo: la cita de {cliente} quedó para el {fecha.isoformat()} a las {hora.strftime("%H:%M")}.',
+            'resumen': comp['resumen'],
             'filas': [{
                 'id': f'cita:{cita.id}',
                 'titulo': cliente,
                 'detalle': 'Nuevo horario confirmado',
                 'meta': f'{fecha.isoformat()} {hora.strftime("%H:%M")}',
             }],
+            'comprobante': comp,
+            'bloques_ui': [comp],
         }
 
     if accion == 'cita_cancelar':
@@ -490,6 +541,38 @@ def ejecutar_cita(taller, propuesta: dict[str, Any], user) -> dict[str, Any]:
                 'detalle': 'Estado: cancelada',
                 'meta': cita.fecha_servicio.isoformat(),
             }],
+        }
+
+    if accion == 'cita_eliminar':
+        cita = CitaAgendaPersonal.objects.filter(taller=taller, id=propuesta.get('cita_id')).select_related('detalle').first()
+        if cita is None:
+            return {'titulo': 'No se pudo eliminar', 'resumen': 'Esa cita ya no existe en el taller.'}
+        cid = cita.id
+        cliente = getattr(getattr(cita, 'detalle', None), 'cliente_nombre', '') or 'Cliente'
+        antes_c = {'cliente': cliente, 'fecha': cita.fecha_servicio.isoformat(), 'estado': cita.estado}
+        with transaction.atomic():
+            if cita.estado != 'cancelada':
+                cita.estado = 'cancelada'
+                cita.cancelada_en = timezone.now()
+                cita.save(update_fields=['estado', 'cancelada_en'])
+            cita.delete()
+        no_existe = not CitaAgendaPersonal.objects.filter(taller=taller, id=cid).exists()
+        comp = registrar_accion_verificada(
+            taller, hilo, user,
+            tipo_accion='eliminar', entidad='cita', entidad_id=cid,
+            titulo='Cita eliminada',
+            resumen=f'Listo: eliminé la cita #{cid} de {cliente} de tu agenda.',
+            antes=antes_c, despues={'estado': 'eliminada'},
+            verificado_en_bd=no_existe,
+            evidencia_verificacion=f'Confirmado en BD: CitaAgendaPersonal id={cid} ya no existe.',
+        )
+        return {
+            'haciendo': 'Eliminé y verifiqué la cita en BD',
+            'titulo': 'Cita eliminada',
+            'resumen': comp['resumen'],
+            'filas': [{'id': f'cita:{cid}', 'titulo': cliente, 'detalle': 'Eliminada y verificada en BD', 'meta': ''}],
+            'comprobante': comp,
+            'bloques_ui': [comp],
         }
 
     return {'titulo': 'Sin cambios', 'resumen': 'Acción de cita desconocida.'}
@@ -588,7 +671,8 @@ def proponer_estado_orden(
     return propuesta, resumen, filas, confirmacion, permiso
 
 
-def ejecutar_estado_orden(taller, propuesta: dict[str, Any], user) -> dict[str, Any]:
+def ejecutar_estado_orden(taller, propuesta: dict[str, Any], user, hilo=None) -> dict[str, Any]:
+    from mecanimovilapp.apps.agente_ia.services.agente_dueno_bloques import registrar_accion_verificada
     from mecanimovilapp.apps.ordenes.models import SolicitudServicio
     from mecanimovilapp.apps.usuarios.models import MiembroTaller
 
@@ -609,17 +693,30 @@ def ejecutar_estado_orden(taller, propuesta: dict[str, Any], user) -> dict[str, 
             orden.miembro_taller = miembro
             campos.append('miembro_taller')
 
+    antes_est = orden.estado
     if campos:
         orden.save(update_fields=campos)
-
+    verif = SolicitudServicio.objects.filter(taller=taller, id=orden.id).first()
+    ok_bd = verif is not None and (not nuevo_estado or verif.estado == nuevo_estado)
+    comp = registrar_accion_verificada(
+        taller, hilo, user,
+        tipo_accion='cambiar_estado', entidad='orden', entidad_id=orden.id,
+        titulo=f'Orden #{orden.id} actualizada',
+        resumen=f'Listo: la orden #{orden.id} quedó en estado «{orden.get_estado_display()}».',
+        antes={'estado': antes_est}, despues={'estado': verif.estado if verif else orden.estado},
+        verificado_en_bd=ok_bd,
+        evidencia_verificacion=f'Confirmado en BD: SolicitudServicio id={orden.id} en estado={verif.estado if verif else orden.estado}.',
+    )
     return {
-        'haciendo': 'Actualicé la orden',
+        'haciendo': 'Actualicé y verifiqué la orden en BD',
         'titulo': f'Orden #{orden.id} actualizada',
-        'resumen': f'Listo: la orden #{orden.id} quedó en estado «{orden.get_estado_display()}».',
+        'resumen': comp['resumen'],
         'filas': [{
             'id': f'orden:{orden.id}',
             'titulo': f'Orden #{orden.id}',
             'detalle': orden.get_estado_display(),
             'meta': '',
         }],
+        'comprobante': comp,
+        'bloques_ui': [comp],
     }

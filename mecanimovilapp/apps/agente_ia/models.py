@@ -624,3 +624,47 @@ class AgenteDuenoAvisoCliente(models.Model):
         indexes = [
             models.Index(fields=['taller', 'caso_id'], name='agente_dueno_aviso_caso'),
         ]
+
+
+class AgenteDuenoAccionLog(models.Model):
+    """Bitácora verificada de cada mutación ejecutada por el Agente del taller en BD."""
+
+    taller = models.ForeignKey(
+        'usuarios.Taller',
+        on_delete=models.CASCADE,
+        related_name='acciones_agente_dueno',
+    )
+    hilo = models.ForeignKey(
+        AgenteDuenoHilo,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='acciones_ejecutadas',
+    )
+    usuario = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='acciones_agente_dueno',
+    )
+    tipo_accion = models.CharField(max_length=32, db_index=True)
+    entidad = models.CharField(max_length=32, db_index=True)
+    entidad_id = models.CharField(max_length=64, blank=True, default='')
+    titulo = models.CharField(max_length=160)
+    resumen = models.TextField()
+    antes = models.JSONField(default=dict, blank=True)
+    despues = models.JSONField(default=dict, blank=True)
+    verificado_en_bd = models.BooleanField(default=True)
+    evidencia_verificacion = models.TextField(blank=True, default='')
+    creado_en = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ['-creado_en']
+        indexes = [
+            models.Index(fields=['taller', '-creado_en'], name='agente_dueno_accion_taller'),
+            models.Index(fields=['taller', 'entidad', '-creado_en'], name='agente_dueno_accion_ent'),
+        ]
+
+    def __str__(self):
+        return f'{self.tipo_accion}:{self.entidad}#{self.entidad_id} ({self.taller_id})'

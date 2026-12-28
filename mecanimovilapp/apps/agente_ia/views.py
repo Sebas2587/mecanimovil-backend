@@ -454,37 +454,116 @@ class AgenteIaViewSet(viewsets.ViewSet):
             confirmar=request.data.get('confirmar'),
         ))
 
-    @action(detail=False, methods=['get'], url_path='dueno/hilos')
+    @action(detail=False, methods=['get', 'post'], url_path='dueno/hilos')
     def dueno_hilos(self, request):
+        from django.db.models import Count
         from mecanimovilapp.apps.agente_ia.models import AgenteDuenoHilo
         taller = self._taller(request)
-        hilos = AgenteDuenoHilo.objects.filter(taller=taller).order_by('-actualizado_en')[:30]
-        return Response([
-            {
+        if request.method == 'POST':
+            titulo = (request.data.get('titulo') or 'Nueva conversación').strip()[:120] or 'Nueva conversación'
+            hilo = AgenteDuenoHilo.objects.create(taller=taller, titulo=titulo)
+            return Response(
+                {
+                    'id': hilo.id,
+                    'titulo': hilo.titulo,
+                    'creado_en': hilo.creado_en.isoformat(),
+                    'actualizado_en': hilo.actualizado_en.isoformat(),
+                    'cantidad_mensajes': 0,
+                    'cantidad_acciones': 0,
+                    'ultimo_extracto': '',
+                    'mensajes': [],
+                },
+                status=status.HTTP_201_CREATED,
+            )
+        hilos = (
+            AgenteDuenoHilo.objects.filter(taller=taller)
+            .annotate(
+                cantidad_mensajes=Count('mensajes', distinct=True),
+                cantidad_acciones=Count('acciones_ejecutadas', distinct=True),
+            )
+            .order_by('-actualizado_en')[:50]
+        )
+        resultado = []
+        for hilo in hilos:
+            ultimo = hilo.mensajes.order_by('-creado_en').first()
+            resultado.append({
                 'id': hilo.id,
                 'titulo': hilo.titulo,
+                'creado_en': hilo.creado_en.isoformat(),
                 'actualizado_en': hilo.actualizado_en.isoformat(),
-            }
-            for hilo in hilos
-        ])
+                'cantidad_mensajes': hilo.cantidad_mensajes,
+                'cantidad_acciones': hilo.cantidad_acciones,
+                'ultimo_extracto': (ultimo.texto[:140] if ultimo else ''),
+            })
+        return Response(resultado)
 
     @action(detail=False, methods=['get'], url_path=r'dueno/hilos/(?P<hilo_id>[^/.]+)')
     def dueno_hilo(self, request, hilo_id=None):
-        from mecanimovilapp.apps.agente_ia.models import AgenteDuenoHilo
+        from mecanimovilapp.apps.agente_ia.models import AgenteDuenoAccionLog, AgenteDuenoHilo
         taller = self._taller(request)
         hilo = AgenteDuenoHilo.objects.filter(taller=taller, id=hilo_id).first()
         if hilo is None:
             raise ValidationError({'hilo_id': 'Esa conversación no es de este taller.'})
+        acciones = AgenteDuenoAccionLog.objects.filter(taller=taller, hilo=hilo).order_by('-creado_en')[:50]
         return Response({
             'id': hilo.id,
             'titulo': hilo.titulo,
+            'creado_en': hilo.creado_en.isoformat(),
+            'actualizado_en': hilo.actualizado_en.isoformat(),
             'mensajes': [
                 {
                     'id': mensaje.id,
                     'rol': mensaje.rol,
                     'texto': mensaje.texto,
+                    'creado_en': mensaje.creado_en.isoformat(),
                     'vista': mensaje.vista or {},
                 }
                 for mensaje in hilo.mensajes.all()
             ],
+            'acciones': [
+                {
+                    'id': a.id,
+                    'tipo_accion': a.tipo_accion,
+                    'entidad': a.entidad,
+                    'entidad_id': a.entidad_id,
+                    'titulo': a.titulo,
+                    'resumen': a.resumen,
+                    'antes': a.antes,
+                    'despues': a.despues,
+                    'verificado_en_bd': a.verificado_en_bd,
+                    'evidencia_verificacion': a.evidencia_verificacion,
+                    'creado_en': a.creado_en.isoformat(),
+                }
+                for a in acciones
+            ],
         })
+
+    @action(detail=False, methods=['get'], url_path='dueno/acciones')
+    def dueno_acciones(self, request):
+        from mecanimovilapp.apps.agente_ia.models import AgenteDuenoAccionLog
+        taller = self._taller(request)
+        qs = AgenteDuenoAccionLog.objects.filter(taller=taller).select_related('hilo').order_by('-creado_en')
+        entidad = (request.query_params.get('entidad') or '').strip().lower()
+        if entidad:
+            qs = qs.filter(entidad=entidad)
+        hilo_id = (request.query_params.get('hilo_id') or '').strip()
+        if hilo_id.isdigit():
+            qs = qs.filter(hilo_id=int(hilo_id))
+        return Response([
+            {
+                'id': a.id,
+                'hilo_id': a.hilo_id,
+                'hilo_titulo': a.hilo.titulo if a.hilo else '',
+                'tipo_accion': a.tipo_accion,
+                'entidad': a.entidad,
+                'entidad_id': a.entidad_id,
+                'titulo': a.titulo,
+                'resumen': a.resumen,
+                'antes': a.antes,
+                'despues': a.despues,
+                'verificado_en_bd': a.verificado_en_bd,
+                'evidencia_verificacion': a.evidencia_verificacion,
+                'creado_en': a.creado_en.isoformat(),
+            }
+            for a in qs[:100]
+        ])

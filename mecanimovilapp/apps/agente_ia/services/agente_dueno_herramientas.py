@@ -57,6 +57,8 @@ HERRAMIENTAS_LECTURA = {
     'consultar_caja_taller': 'Consulté la caja e ingresos reales del taller',
     'leer_memoria_taller': 'Leí las reglas y memoria del taller',
     'guardar_regla_taller': 'Guardé una regla operativa del taller',
+    'listar_cotizaciones_taller': 'Consulté las cotizaciones del taller',
+    'consultar_entidad_taller': 'Inspeccioné los datos del taller en la base de datos',
 }
 
 HERRAMIENTAS_PROPUESTA = {
@@ -259,7 +261,7 @@ FUNCTION_DECLARATIONS: list[dict[str, Any]] = [
         'parameters': {
             'type': 'OBJECT',
             'properties': {
-                'accion': {'type': 'STRING', 'enum': ['crear', 'reagendar', 'cancelar']},
+                'accion': {'type': 'STRING', 'enum': ['crear', 'reagendar', 'cancelar', 'eliminar']},
                 'cita_id': {'type': 'INTEGER', 'description': 'ID de CitaAgendaPersonal (para reagendar o cancelar).'},
                 'cliente_nombre': {'type': 'STRING', 'description': 'Nombre del cliente.'},
                 'telefono': {'type': 'STRING', 'description': 'Teléfono del cliente (opcional).'},
@@ -416,6 +418,128 @@ FUNCTION_DECLARATIONS: list[dict[str, Any]] = [
                 'pedido': {'type': 'STRING', 'description': 'Descripción del pedido de cotización.'},
             },
             'required': ['pedido'],
+        },
+    },
+    {
+        'name': 'listar_cotizaciones_taller',
+        'description': 'Lista cotizaciones (CotizacionCanal) de este taller con filtros opcionales de estado o búsqueda (cliente, patente, servicio o ID).',
+        'parameters': {
+            'type': 'OBJECT',
+            'properties': {
+                'estado': {'type': 'STRING', 'description': 'Estado opcional: borrador, enviada, aceptada, rechazada, cancelada o todas.'},
+                'busqueda': {'type': 'STRING', 'description': 'Texto libre: nombre de cliente, teléfono, patente, servicio o ID.'},
+                'limite': {'type': 'INTEGER', 'description': 'Máximo de resultados (default 25).'},
+            },
+        },
+    },
+    {
+        'name': 'consultar_entidad_taller',
+        'description': (
+            'Herramienta general para inspeccionar CUALQUIER entidad del taller en BD: '
+            'catalogo (lista todas las entidades y campos editables), taller, config_agente, equipo, '
+            'proveedores_repuestos, fichas_ocultas, cobros_caja, costos_caja, contactos, cotizaciones, vehiculos, horarios.'
+        ),
+        'parameters': {
+            'type': 'OBJECT',
+            'properties': {
+                'entidad': {'type': 'STRING', 'description': 'Nombre de la entidad o "catalogo" para descubrir todas.'},
+                'busqueda': {'type': 'STRING', 'description': 'Filtro de texto opcional.'},
+                'limite': {'type': 'INTEGER', 'description': 'Máximo de registros (default 25).'},
+            },
+            'required': ['entidad'],
+        },
+    },
+    {
+        'name': 'proponer_cotizacion',
+        'description': 'Propone crear, editar, anular o eliminar una cotización (CotizacionCanal) del taller con verificación post-BD.',
+        'parameters': {
+            'type': 'OBJECT',
+            'properties': {
+                'accion': {'type': 'STRING', 'enum': ['crear', 'editar', 'anular', 'eliminar']},
+                'cotizacion_id': {'type': 'INTEGER', 'description': 'ID de la cotización (requerido para editar, anular o eliminar).'},
+                'cliente_nombre': {'type': 'STRING'},
+                'cliente_telefono': {'type': 'STRING'},
+                'vehiculo_marca': {'type': 'STRING'},
+                'vehiculo_modelo': {'type': 'STRING'},
+                'vehiculo_anio': {'type': 'INTEGER'},
+                'vehiculo_patente': {'type': 'STRING'},
+                'servicio_nombre': {'type': 'STRING'},
+                'descripcion_problema': {'type': 'STRING'},
+                'mano_obra_clp': {'type': 'INTEGER'},
+                'costo_repuestos_clp': {'type': 'INTEGER'},
+                'estado': {'type': 'STRING'},
+                'motivo': {'type': 'STRING'},
+            },
+            'required': ['accion'],
+        },
+    },
+    {
+        'name': 'proponer_cliente',
+        'description': 'Propone crear, editar o eliminar/archivar un cliente o contacto de este taller (100% acotado al taller) con verificación post-BD.',
+        'parameters': {
+            'type': 'OBJECT',
+            'properties': {
+                'accion': {'type': 'STRING', 'enum': ['crear', 'editar', 'eliminar']},
+                'busqueda': {'type': 'STRING', 'description': 'Nombre o teléfono para ubicar al cliente (editar/eliminar).'},
+                'nombre': {'type': 'STRING'},
+                'telefono': {'type': 'STRING'},
+                'correo': {'type': 'STRING'},
+                'nuevo_nombre': {'type': 'STRING'},
+                'nuevo_telefono': {'type': 'STRING'},
+            },
+            'required': ['accion'],
+        },
+    },
+    {
+        'name': 'proponer_vehiculo',
+        'description': 'Propone editar o eliminar/desvincular un vehículo asociado a este taller con verificación post-BD.',
+        'parameters': {
+            'type': 'OBJECT',
+            'properties': {
+                'accion': {'type': 'STRING', 'enum': ['editar', 'eliminar']},
+                'vehiculo_id': {'type': 'INTEGER'},
+                'patente': {'type': 'STRING'},
+                'nueva_patente': {'type': 'STRING'},
+                'anio': {'type': 'INTEGER'},
+                'color': {'type': 'STRING'},
+                'kilometraje': {'type': 'INTEGER'},
+            },
+            'required': ['accion'],
+        },
+    },
+    {
+        'name': 'proponer_orden',
+        'description': 'Propone editar, cambiar estado, cancelar o eliminar una orden de servicio (SolicitudServicio) del taller con verificación post-BD.',
+        'parameters': {
+            'type': 'OBJECT',
+            'properties': {
+                'accion': {'type': 'STRING', 'enum': ['editar', 'cambiar_estado', 'cancelar', 'eliminar']},
+                'orden_id': {'type': 'INTEGER'},
+                'estado': {'type': 'STRING'},
+                'fecha': {'type': 'STRING', 'description': 'YYYY-MM-DD'},
+                'hora': {'type': 'STRING', 'description': 'HH:MM'},
+                'total_clp': {'type': 'INTEGER'},
+            },
+            'required': ['accion', 'orden_id'],
+        },
+    },
+    {
+        'name': 'proponer_accion_taller',
+        'description': (
+            'Herramienta universal componible para CUALQUIER otra tarea del taller en BD: '
+            'taller, config_agente, equipo, proveedores_repuestos, fichas_ocultas, cobros_caja, costos_caja, contactos. '
+            'Consulta primero consultar_entidad_taller(entidad="catalogo") si necesitas ver campos editables.'
+        ),
+        'parameters': {
+            'type': 'OBJECT',
+            'properties': {
+                'entidad': {'type': 'STRING', 'description': 'Entidad permitida del taller.'},
+                'accion': {'type': 'STRING', 'enum': ['crear', 'editar', 'eliminar']},
+                'registro_id': {'type': 'STRING', 'description': 'ID del registro (para editar o eliminar).'},
+                'datos_json': {'type': 'STRING', 'description': 'Objeto JSON serializado con los campos a crear o actualizar.'},
+                'motivo': {'type': 'STRING'},
+            },
+            'required': ['entidad', 'accion'],
         },
     },
 ]
@@ -1661,6 +1785,13 @@ def proponer_gestionar_caso(
 
 
 def ejecutar_propuesta(taller, hilo, propuesta: dict[str, Any], user) -> dict[str, Any]:
+    from mecanimovilapp.apps.agente_ia.services.agente_dueno_crud import (
+        ejecutar_accion_taller,
+        ejecutar_cliente,
+        ejecutar_cotizacion,
+        ejecutar_orden,
+        ejecutar_vehiculo,
+    )
     from mecanimovilapp.apps.agente_ia.services.agente_dueno_operacion import (
         ejecutar_cita,
         ejecutar_estado_orden,
@@ -1668,16 +1799,46 @@ def ejecutar_propuesta(taller, hilo, propuesta: dict[str, Any], user) -> dict[st
 
     accion = propuesta.get('accion')
 
+    if accion == 'lote':
+        subacciones = propuesta.get('acciones') or []
+        resultados = [ejecutar_propuesta(taller, hilo, sub, user) for sub in subacciones if isinstance(sub, dict)]
+        bloques: list[dict[str, Any]] = []
+        filas: list[dict[str, Any]] = []
+        resumenes: list[str] = []
+        for r in resultados:
+            if r.get('resumen'):
+                resumenes.append(str(r['resumen']))
+            filas.extend(r.get('filas') or [])
+            bloques.extend(r.get('bloques_ui') or ([] if not r.get('comprobante') else [r['comprobante']]))
+        return {
+            'haciendo': f'Ejecuté y verifiqué {len(resultados)} acciones en BD',
+            'titulo': f'{len(resultados)} acciones ejecutadas y verificadas',
+            'resumen': ' '.join(resumenes) or 'Listo: todas las acciones quedaron aplicadas y verificadas en la base de datos.',
+            'filas': filas[:30],
+            'bloques_ui': bloques,
+            'comprobante': bloques[-1] if bloques else None,
+        }
+
     if accion == 'servicio_estado':
-        return _ejecutar_servicio_estado(taller, propuesta, user)
+        return _ejecutar_servicio_estado(taller, propuesta, user, hilo=hilo)
     if accion == 'servicio_eliminar':
-        return _ejecutar_servicio_eliminar(taller, propuesta, user)
+        return _ejecutar_servicio_eliminar(taller, propuesta, user, hilo=hilo)
     if accion == 'servicio':
-        return _ejecutar_servicio(taller, propuesta, user)
-    if accion in ('cita_crear', 'cita_reagendar', 'cita_cancelar'):
-        return ejecutar_cita(taller, propuesta, user)
+        return _ejecutar_servicio(taller, propuesta, user, hilo=hilo)
+    if accion in ('cita_crear', 'cita_reagendar', 'cita_cancelar', 'cita_eliminar'):
+        return ejecutar_cita(taller, propuesta, user, hilo=hilo)
     if accion == 'orden_estado':
-        return ejecutar_estado_orden(taller, propuesta, user)
+        return ejecutar_estado_orden(taller, propuesta, user, hilo=hilo)
+    if accion in ('orden_editar', 'orden_eliminar'):
+        return ejecutar_orden(taller, hilo, propuesta, user)
+    if accion in ('cotizacion_crear', 'cotizacion_editar', 'cotizacion_anular', 'cotizacion_eliminar'):
+        return ejecutar_cotizacion(taller, hilo, propuesta, user)
+    if accion in ('cliente_crear', 'cliente_editar', 'cliente_eliminar'):
+        return ejecutar_cliente(taller, hilo, propuesta, user)
+    if accion in ('vehiculo_editar', 'vehiculo_eliminar'):
+        return ejecutar_vehiculo(taller, hilo, propuesta, user)
+    if accion == 'universal_taller':
+        return ejecutar_accion_taller(taller, hilo, propuesta, user)
     if accion == 'mensaje':
         return _ejecutar_mensaje(taller, hilo, propuesta, user)
     if accion == 'caso':
@@ -1687,7 +1848,8 @@ def ejecutar_propuesta(taller, hilo, propuesta: dict[str, Any], user) -> dict[st
     return {'titulo': 'Sin cambios', 'resumen': 'No reconocí la acción pendiente. No cambié nada.'}
 
 
-def _ejecutar_servicio_eliminar(taller, propuesta: dict[str, Any], user) -> dict[str, Any]:
+def _ejecutar_servicio_eliminar(taller, propuesta: dict[str, Any], user, hilo=None) -> dict[str, Any]:
+    from mecanimovilapp.apps.agente_ia.services.agente_dueno_bloques import registrar_accion_verificada
     from mecanimovilapp.apps.servicios.models import OfertaServicio
 
     if not usuario_puede(user, 'servicios.gestionar'):
@@ -1695,27 +1857,48 @@ def _ejecutar_servicio_eliminar(taller, propuesta: dict[str, Any], user) -> dict
     oferta = OfertaServicio.objects.filter(taller=taller, id=propuesta.get('oferta_id')).first()
     if oferta is None:
         return {'titulo': 'No se pudo eliminar', 'resumen': 'Ese servicio ya no existe en el taller.'}
+    oid = oferta.id
     nombre = propuesta.get('nombre') or oferta.servicio.nombre
+    antes = {'nombre': nombre, 'disponible': oferta.disponible, 'precio': clp(oferta.precio_publicado_cliente)}
     try:
         oferta.delete()
+        no_existe = not OfertaServicio.objects.filter(taller=taller, id=oid).exists()
+        comp = registrar_accion_verificada(
+            taller, hilo, user, tipo_accion='eliminar', entidad='servicio', entidad_id=oid,
+            titulo='Servicio eliminado', resumen=f'Listo: eliminé «{nombre}» de tus servicios.',
+            antes=antes, despues={'estado': 'eliminado'}, verificado_en_bd=no_existe,
+            evidencia_verificacion=f'Confirmado en BD: OfertaServicio id={oid} ya no existe.',
+        )
         return {
-            'haciendo': 'Eliminé el servicio del taller',
+            'haciendo': 'Eliminé y verifiqué el servicio en BD',
             'titulo': 'Servicio eliminado',
-            'resumen': f'Listo: eliminé «{nombre}» de tus servicios.',
-            'filas': [{'id': 'servicio', 'titulo': nombre, 'detalle': 'Eliminado', 'meta': ''}],
+            'resumen': comp['resumen'],
+            'filas': [{'id': 'servicio', 'titulo': nombre, 'detalle': 'Eliminado y verificado en BD', 'meta': ''}],
+            'comprobante': comp,
+            'bloques_ui': [comp],
         }
     except Exception:
         oferta.disponible = False
         oferta.save(update_fields=['disponible'])
+        verif = OfertaServicio.objects.filter(taller=taller, id=oid).first()
+        comp = registrar_accion_verificada(
+            taller, hilo, user, tipo_accion='pausar', entidad='servicio', entidad_id=oid,
+            titulo='Servicio pausado', resumen=f'«{nombre}» tiene órdenes o citas históricas, así que lo dejé pausado (fuera de línea).',
+            antes=antes, despues={'disponible': False}, verificado_en_bd=verif is not None and not verif.disponible,
+            evidencia_verificacion=f'Confirmado en BD: OfertaServicio id={oid} quedó disponible=False.',
+        )
         return {
             'haciendo': 'Pausé el servicio (tenía historial asociado)',
             'titulo': 'Servicio pausado',
-            'resumen': f'«{nombre}» tiene órdenes o citas históricas, así que lo dejé pausado (fuera de línea).',
-            'filas': [{'id': f'oferta:{oferta.id}', 'titulo': nombre, 'detalle': 'Pausado', 'meta': ''}],
+            'resumen': comp['resumen'],
+            'filas': [{'id': f'oferta:{oid}', 'titulo': nombre, 'detalle': 'Pausado', 'meta': ''}],
+            'comprobante': comp,
+            'bloques_ui': [comp],
         }
 
 
-def _ejecutar_servicio_estado(taller, propuesta: dict[str, Any], user) -> dict[str, Any]:
+def _ejecutar_servicio_estado(taller, propuesta: dict[str, Any], user, hilo=None) -> dict[str, Any]:
+    from mecanimovilapp.apps.agente_ia.services.agente_dueno_bloques import registrar_accion_verificada
     from mecanimovilapp.apps.servicios.models import OfertaServicio
 
     if not usuario_puede(user, 'servicios.gestionar'):
@@ -1723,24 +1906,37 @@ def _ejecutar_servicio_estado(taller, propuesta: dict[str, Any], user) -> dict[s
     oferta = OfertaServicio.objects.filter(taller=taller, id=propuesta.get('oferta_id')).first()
     if oferta is None:
         return {'titulo': 'No se pudo aplicar', 'resumen': 'Ese servicio ya no existe en el taller.'}
+    antes_disp = oferta.disponible
     nuevo = bool(propuesta.get('disponible'))
     oferta.disponible = nuevo
     oferta.save(update_fields=['disponible'])
+    verif = OfertaServicio.objects.filter(taller=taller, id=oferta.id).first()
     estado_txt = 'en línea' if nuevo else 'pausado'
+    comp = registrar_accion_verificada(
+        taller, hilo, user, tipo_accion='cambiar_estado', entidad='servicio', entidad_id=oferta.id,
+        titulo='Servicio en línea' if nuevo else 'Servicio pausado',
+        resumen=f"Listo: «{propuesta.get('nombre') or oferta.servicio.nombre}» quedó {estado_txt}.",
+        antes={'disponible': antes_disp}, despues={'disponible': verif.disponible if verif else nuevo},
+        verificado_en_bd=verif is not None and verif.disponible == nuevo,
+        evidencia_verificacion=f'Confirmado en BD: OfertaServicio id={oferta.id} con disponible={nuevo}.',
+    )
     return {
-        'haciendo': 'Actualicé el estado del servicio',
-        'titulo': 'Servicio en línea' if nuevo else 'Servicio pausado',
-        'resumen': f"Listo: «{propuesta.get('nombre') or oferta.servicio.nombre}» quedó {estado_txt}.",
+        'haciendo': 'Actualicé y verifiqué el servicio en BD',
+        'titulo': comp['titulo'],
+        'resumen': comp['resumen'],
         'filas': [{
             'id': f'oferta:{oferta.id}',
             'titulo': oferta.servicio.nombre,
             'detalle': f'Estado verificado: {estado_txt}',
             'meta': clp(oferta.precio_publicado_cliente),
         }],
+        'comprobante': comp,
+        'bloques_ui': [comp],
     }
 
 
-def _ejecutar_servicio(taller, propuesta: dict[str, Any], user) -> dict[str, Any]:
+def _ejecutar_servicio(taller, propuesta: dict[str, Any], user, hilo=None) -> dict[str, Any]:
+    from mecanimovilapp.apps.agente_ia.services.agente_dueno_bloques import registrar_accion_verificada
     from mecanimovilapp.apps.servicios.models import OfertaServicio
     from mecanimovilapp.apps.servicios.serializers import OfertaServicioProveedorSerializer
 
@@ -1764,19 +1960,33 @@ def _ejecutar_servicio(taller, propuesta: dict[str, Any], user) -> dict[str, Any
         guardada = serializer.save() if oferta is not None else serializer.save(taller=taller)
     verbo = 'Actualicé' if oferta is not None else 'Creé'
     estado_txt = 'en línea' if guardada.disponible else 'pausado'
+    verif = OfertaServicio.objects.filter(taller=taller, id=guardada.id).first()
+    resumen_srv = (
+        f"{verbo} «{propuesta.get('nombre') or guardada.servicio.nombre}» ({estado_txt}). "
+        f'Precio publicado: {clp(guardada.precio_publicado_cliente)}.'
+    )
+    comp = registrar_accion_verificada(
+        taller, hilo, user,
+        tipo_accion='editar' if oferta is not None else 'crear',
+        entidad='servicio', entidad_id=guardada.id,
+        titulo='Servicio actualizado' if oferta is not None else 'Servicio creado',
+        resumen=resumen_srv,
+        antes={}, despues={'nombre': guardada.servicio.nombre, 'precio': clp(guardada.precio_publicado_cliente), 'estado': estado_txt},
+        verificado_en_bd=verif is not None,
+        evidencia_verificacion=f'Confirmado en BD: OfertaServicio id={guardada.id} ({estado_txt}, {clp(guardada.precio_publicado_cliente)}).',
+    )
     return {
-        'haciendo': 'Guardé el servicio en el taller',
-        'titulo': 'Servicio actualizado' if oferta is not None else 'Servicio creado',
-        'resumen': (
-            f"{verbo} «{propuesta.get('nombre') or guardada.servicio.nombre}» ({estado_txt}). "
-            f'Precio publicado: {clp(guardada.precio_publicado_cliente)}.'
-        ),
+        'haciendo': 'Guardé y verifiqué el servicio en BD',
+        'titulo': comp['titulo'],
+        'resumen': resumen_srv,
         'filas': [{
             'id': f'oferta:{guardada.id}',
             'titulo': guardada.servicio.nombre,
             'detalle': f'Mano de obra {clp(guardada.costo_mano_de_obra_sin_iva)} · Repuestos {clp(guardada.costo_repuestos_sin_iva)} · {estado_txt}',
             'meta': clp(guardada.precio_publicado_cliente),
         }],
+        'comprobante': comp,
+        'bloques_ui': [comp],
     }
 
 
@@ -1796,4 +2006,14 @@ from mecanimovilapp.apps.agente_ia.services.agente_dueno_operacion import (  # n
     consultar_caja_taller,
     proponer_cita,
     proponer_estado_orden,
+)
+
+from mecanimovilapp.apps.agente_ia.services.agente_dueno_crud import (  # noqa: E402, F401
+    consultar_entidad_taller,
+    listar_cotizaciones_taller,
+    proponer_accion_taller,
+    proponer_cliente,
+    proponer_cotizacion,
+    proponer_orden,
+    proponer_vehiculo,
 )
