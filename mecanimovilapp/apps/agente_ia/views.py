@@ -452,7 +452,16 @@ class AgenteIaViewSet(viewsets.ViewSet):
             hilo_id=request.data.get('hilo_id'),
             user=request.user,
             confirmar=request.data.get('confirmar'),
+            run_id=request.data.get('run_id'),
         ))
+
+    @action(detail=False, methods=['get'], url_path='dueno/progreso')
+    def dueno_progreso(self, request):
+        """Estado vivo de razonamiento y fases de una ejecución del Agente del taller."""
+        from mecanimovilapp.apps.agente_ia.services.agente_dueno_progreso import obtener_progreso
+        taller = self._taller(request)
+        run_id = (request.query_params.get('run_id') or '').strip()[:80]
+        return Response(obtener_progreso(taller.id, run_id))
 
     @action(detail=False, methods=['get', 'post'], url_path='dueno/hilos')
     def dueno_hilos(self, request):

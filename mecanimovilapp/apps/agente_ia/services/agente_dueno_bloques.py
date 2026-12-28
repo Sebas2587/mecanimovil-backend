@@ -358,45 +358,219 @@ def _bloque_vehiculo_resuelto(res: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+def _normalizar_items_repuestos_bloque(repuestos_raw: list[Any]) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for r in (repuestos_raw or [])[:15]:
+        if not isinstance(r, dict):
+            continue
+        cant = max(1, int(r.get('cantidad') or 1))
+        unit = int(round(float(r.get('precio_unitario_clp') or r.get('precio_clp') or r.get('precio') or 0)))
+        sub = int(round(float(r.get('subtotal_clp') or (unit * cant))))
+        items.append({
+            'nombre': str(r.get('nombre') or r.get('descripcion') or 'Repuesto'),
+            'cantidad': cant,
+            'precio_unitario_clp': unit,
+            'precio_fmt': _clp(unit),
+            'subtotal_clp': sub,
+            'subtotal_fmt': _clp(sub),
+            'tienda': str(r.get('tienda') or r.get('proveedor') or ''),
+            'url': str(r.get('url') or r.get('url_referencia') or ''),
+            'fuente': str(r.get('fuente') or r.get('fuente_marketplace') or ''),
+        })
+    return items
+
+
+def _bloque_solo_taller(*, mano_obra_clp: int, costo_repuestos_clp: int, subtotal_neto_clp: int) -> dict[str, Any]:
+    costo_interno = max(0, int(costo_repuestos_clp))
+    margen_estimado = max(0, int(subtotal_neto_clp) - costo_interno)
+    return {
+        'costo_repuestos_clp': costo_interno,
+        'costo_repuestos_fmt': _clp(costo_interno),
+        'mano_obra_clp': max(0, int(mano_obra_clp)),
+        'mano_obra_fmt': _clp(mano_obra_clp),
+        'margen_estimado_clp': margen_estimado,
+        'margen_estimado_fmt': _clp(margen_estimado),
+    }
+
+
 def _bloque_cotizacion_desglose(res: dict[str, Any]) -> dict[str, Any] | None:
     if not res.get('ok'):
         return None
     v = res.get('vehiculo') if isinstance(res.get('vehiculo'), dict) else {}
     veh_txt = ' '.join(x for x in [str(v.get('marca') or ''), str(v.get('modelo') or ''), str(v.get('anio') or '')] if x).strip()
-    repuestos = []
-    for r in (res.get('repuestos') or [])[:12]:
-        if not isinstance(r, dict):
-            continue
-        repuestos.append({
-            'nombre': str(r.get('nombre') or 'Repuesto'),
-            'cantidad': int(r.get('cantidad') or 1),
-            'precio_unitario_clp': int(r.get('precio_unitario_clp') or 0),
-            'precio_fmt': _clp(r.get('precio_unitario_clp') or 0),
-            'tienda': str(r.get('tienda') or ''),
-            'url': str(r.get('url') or ''),
-            'fuente': str(r.get('fuente') or ''),
-        })
+    repuestos = _normalizar_items_repuestos_bloque(res.get('repuestos') or [])
+    mo = int(res.get('mano_obra_clp') or 0)
+    costo_rep = int(res.get('costo_repuestos_clp') or sum(r['subtotal_clp'] for r in repuestos))
+    subtotal = int(res.get('subtotal_neto_clp') or (mo + costo_rep))
+    iva = int(res.get('iva_clp') or round(subtotal * 0.19))
+    total = int(res.get('total_clp') or (subtotal + iva))
     return {
         'tipo': 'cotizacion_desglose',
         'titulo': f'Cotización · {res.get("servicio_nombre") or "Servicio"}',
+        'estado': str(res.get('estado') or 'borrador'),
+        'verificado_en_bd': bool(res.get('verificado_en_bd', False)),
+        'expandido_por_defecto': True,
         'cliente': str(res.get('cliente_nombre') or ''),
         'telefono': str(res.get('cliente_telefono') or ''),
         'vehiculo': veh_txt,
         'patente': str(v.get('patente') or '').upper(),
         'servicio': str(res.get('servicio_nombre') or ''),
-        'mano_obra_clp': int(res.get('mano_obra_clp') or 0),
-        'mano_obra_fmt': _clp(res.get('mano_obra_clp') or 0),
+        'mano_obra_clp': mo,
+        'mano_obra_fmt': _clp(mo),
         'fuente_mano_obra': str(res.get('fuente_mano_obra') or ''),
         'repuestos': repuestos,
-        'costo_repuestos_clp': int(res.get('costo_repuestos_clp') or 0),
-        'costo_repuestos_fmt': _clp(res.get('costo_repuestos_clp') or 0),
-        'subtotal_neto_clp': int(res.get('subtotal_neto_clp') or 0),
-        'subtotal_neto_fmt': _clp(res.get('subtotal_neto_clp') or 0),
-        'iva_clp': int(res.get('iva_clp') or 0),
-        'iva_fmt': _clp(res.get('iva_clp') or 0),
-        'total_clp': int(res.get('total_clp') or 0),
-        'total_fmt': _clp(res.get('total_clp') or 0),
+        'costo_repuestos_clp': costo_rep,
+        'costo_repuestos_fmt': _clp(costo_rep),
+        'subtotal_neto_clp': subtotal,
+        'subtotal_neto_fmt': _clp(subtotal),
+        'iva_clp': iva,
+        'iva_fmt': _clp(iva),
+        'total_clp': total,
+        'total_fmt': _clp(total),
+        'solo_taller': _bloque_solo_taller(mano_obra_clp=mo, costo_repuestos_clp=costo_rep, subtotal_neto_clp=subtotal),
         'advertencias': list(res.get('advertencias') or [])[:4],
+    }
+
+
+def bloque_cotizacion_desde_propuesta(datos: dict[str, Any], *, expandido_por_defecto: bool = True) -> dict[str, Any]:
+    """Construye la card desplegable de cotización a partir de una propuesta lista para aprobar."""
+    veh_txt = ' '.join(
+        x for x in [
+            str(datos.get('vehiculo_marca') or '').strip(),
+            str(datos.get('vehiculo_modelo') or '').strip(),
+            str(datos.get('vehiculo_anio') or '').strip(),
+        ] if x
+    ).strip()
+    repuestos = _normalizar_items_repuestos_bloque(datos.get('repuestos') or [])
+    mo = int(round(float(datos.get('mano_obra_clp') or 0)))
+    costo_rep = int(round(float(datos.get('costo_repuestos_clp') or sum(r['subtotal_clp'] for r in repuestos))))
+    subtotal = mo + costo_rep
+    iva = int(round(subtotal * 0.19))
+    total = int(round(float(datos.get('total_clp') or (subtotal + iva))))
+    if total > 0 and subtotal == 0:
+        subtotal = int(round(total / 1.19))
+        iva = total - subtotal
+    servicio = str(datos.get('servicio_nombre') or 'Servicio').strip()
+    return {
+        'tipo': 'cotizacion_desglose',
+        'titulo': f'Cotización · {servicio}',
+        'estado': str(datos.get('estado') or 'borrador'),
+        'verificado_en_bd': False,
+        'expandido_por_defecto': expandido_por_defecto,
+        'cliente': str(datos.get('cliente_nombre') or '').strip(),
+        'telefono': str(datos.get('cliente_telefono') or '').strip(),
+        'vehiculo': veh_txt,
+        'patente': str(datos.get('vehiculo_patente') or '').strip().upper(),
+        'servicio': servicio,
+        'observaciones': str(datos.get('descripcion_problema') or '').strip(),
+        'mano_obra_clp': mo,
+        'mano_obra_fmt': _clp(mo),
+        'repuestos': repuestos,
+        'costo_repuestos_clp': costo_rep,
+        'costo_repuestos_fmt': _clp(costo_rep),
+        'subtotal_neto_clp': subtotal,
+        'subtotal_neto_fmt': _clp(subtotal),
+        'iva_clp': iva,
+        'iva_fmt': _clp(iva),
+        'total_clp': total,
+        'total_fmt': _clp(total),
+        'solo_taller': _bloque_solo_taller(mano_obra_clp=mo, costo_repuestos_clp=costo_rep, subtotal_neto_clp=subtotal),
+        'advertencias': list(datos.get('advertencias') or [])[:4],
+    }
+
+
+def bloque_cotizacion_desde_modelo(
+    cot,
+    *,
+    verificado_en_bd: bool = True,
+    link_publico: str = '',
+    pdf_url: str = '',
+    expandido_por_defecto: bool = True,
+) -> dict[str, Any]:
+    """Construye la card desplegable 100% consistente con el registro persistido en CotizacionCanal."""
+    veh_txt = ' '.join(
+        x for x in [
+            str(getattr(cot, 'vehiculo_marca', '') or '').strip(),
+            str(getattr(cot, 'vehiculo_modelo', '') or '').strip(),
+            str(getattr(cot, 'vehiculo_anio', '') or '').strip(),
+        ] if x
+    ).strip()
+    repuestos = _normalizar_items_repuestos_bloque(getattr(cot, 'repuestos', None) or [])
+    mo = int(round(float(getattr(cot, 'mano_obra_clp', 0) or 0)))
+    costo_rep = int(round(float(getattr(cot, 'costo_repuestos_clp', 0) or sum(r['subtotal_clp'] for r in repuestos))))
+    subtotal = mo + costo_rep
+    iva = int(round(subtotal * 0.19))
+    total = int(round(float(getattr(cot, 'total_clp', 0) or (subtotal + iva))))
+    if total > 0 and subtotal > 0 and abs((subtotal + iva) - total) <= 5:
+        iva = total - subtotal
+    elif total > 0 and subtotal == 0:
+        subtotal = int(round(total / 1.19))
+        iva = total - subtotal
+    folio = str(getattr(cot, 'numero_publico', '') or '').strip() or f'#{cot.id}'
+    servicio = str(getattr(cot, 'servicio_nombre', '') or 'Servicio').strip()
+    return {
+        'tipo': 'cotizacion_desglose',
+        'cotizacion_id': cot.id,
+        'folio': folio,
+        'titulo': f'Cotización {folio} · {servicio}',
+        'estado': str(getattr(cot, 'estado', 'borrador') or 'borrador'),
+        'verificado_en_bd': bool(verificado_en_bd),
+        'expandido_por_defecto': expandido_por_defecto,
+        'cliente': str(getattr(cot, 'cliente_nombre', '') or '').strip(),
+        'telefono': str(getattr(cot, 'cliente_telefono', '') or '').strip(),
+        'vehiculo': veh_txt,
+        'patente': str(getattr(cot, 'vehiculo_patente', '') or '').strip().upper(),
+        'servicio': servicio,
+        'observaciones': str(getattr(cot, 'descripcion_problema', '') or '').strip(),
+        'mano_obra_clp': mo,
+        'mano_obra_fmt': _clp(mo),
+        'repuestos': repuestos,
+        'costo_repuestos_clp': costo_rep,
+        'costo_repuestos_fmt': _clp(costo_rep),
+        'subtotal_neto_clp': subtotal,
+        'subtotal_neto_fmt': _clp(subtotal),
+        'iva_clp': iva,
+        'iva_fmt': _clp(iva),
+        'total_clp': total,
+        'total_fmt': _clp(total),
+        'solo_taller': _bloque_solo_taller(mano_obra_clp=mo, costo_repuestos_clp=costo_rep, subtotal_neto_clp=subtotal),
+        'advertencias': list(getattr(cot, 'advertencias', None) or [])[:4],
+        'link_publico': link_publico or '',
+        'pdf_url': pdf_url or '',
+    }
+
+
+def bloque_preguntas_aclaratorias(
+    preguntas: list[dict[str, Any]],
+    *,
+    titulo: str = 'Para afinar tu cotización',
+    contexto: str = '',
+) -> dict[str, Any]:
+    """Card estructurada con 1 a 3 preguntas concretas y chips de respuesta rápida."""
+    limpias = []
+    for i, p in enumerate((preguntas or [])[:3]):
+        if not isinstance(p, dict) or not (p.get('pregunta') or '').strip():
+            continue
+        opciones = []
+        for op in (p.get('opciones') or [])[:4]:
+            if isinstance(op, dict) and (op.get('etiqueta') or '').strip():
+                opciones.append({
+                    'etiqueta': str(op['etiqueta']).strip()[:64],
+                    'envia': str(op.get('envia') or op['etiqueta']).strip()[:160],
+                })
+            elif isinstance(op, str) and op.strip():
+                opciones.append({'etiqueta': op.strip()[:64], 'envia': op.strip()[:160]})
+        limpias.append({
+            'id': str(p.get('id') or f'q-{i + 1}')[:40],
+            'campo': str(p.get('campo') or 'general')[:40],
+            'pregunta': str(p['pregunta']).strip()[:220],
+            'opciones': opciones,
+        })
+    return {
+        'tipo': 'preguntas_aclaratorias',
+        'titulo': titulo[:80],
+        'contexto': contexto[:200],
+        'preguntas': limpias,
     }
 
 

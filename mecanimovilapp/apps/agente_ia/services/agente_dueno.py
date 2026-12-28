@@ -387,6 +387,10 @@ def _cerrar_turno(hilo, Mensaje, turno: dict) -> dict[str, Any]:
         'bloques_ui': turno.get('bloques_ui') if isinstance(turno.get('bloques_ui'), list) else [],
         'comprobante': turno.get('comprobante') if isinstance(turno.get('comprobante'), dict) else None,
         'orquestacion': turno.get('orquestacion') if isinstance(turno.get('orquestacion'), dict) else None,
+        'cotizacion': turno.get('cotizacion') if isinstance(turno.get('cotizacion'), dict) else None,
+        'preguntas_aclaratorias': turno.get('preguntas_aclaratorias') if isinstance(turno.get('preguntas_aclaratorias'), list) else [],
+        'pasos_razonamiento': turno.get('pasos_razonamiento') if isinstance(turno.get('pasos_razonamiento'), list) else [],
+        'traza_fases': turno.get('traza_fases') if isinstance(turno.get('traza_fases'), list) else [],
     }
     Mensaje.objects.create(hilo=hilo, rol='agente', texto=resumen[:4000], vista=vista)
     ancla = turno.get('ancla') or 'keep'
@@ -420,6 +424,10 @@ def _cerrar_turno(hilo, Mensaje, turno: dict) -> dict[str, Any]:
         'bloques_ui': vista['bloques_ui'],
         'comprobante': vista['comprobante'],
         'orquestacion': vista['orquestacion'],
+        'cotizacion': vista['cotizacion'],
+        'preguntas_aclaratorias': vista['preguntas_aclaratorias'],
+        'pasos_razonamiento': vista['pasos_razonamiento'],
+        'traza_fases': vista['traza_fases'],
     }
 
 

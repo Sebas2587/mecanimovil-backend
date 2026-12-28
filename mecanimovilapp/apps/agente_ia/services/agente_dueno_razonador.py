@@ -96,12 +96,13 @@ def _turno(**datos) -> dict[str, Any]:
 
 
 class _SesionV2:
-    def __init__(self, taller, hilo, user, texto: str, previos: list[dict[str, Any]]):
+    def __init__(self, taller, hilo, user, texto: str, previos: list[dict[str, Any]], progreso=None):
         self.taller = taller
         self.hilo = hilo
         self.user = user
         self.texto = texto
         self.previos = previos
+        self.progreso = progreso
         self.pasos: list[dict[str, Any]] = []
         self.bloques_ui: list[dict[str, Any]] = []
         self._propuestas_lote: list[tuple[dict[str, Any], str, list[dict[str, Any]], dict[str, Any], dict[str, Any]]] = []
@@ -120,6 +121,18 @@ class _SesionV2:
 
     def ejecutar_herramienta(self, nombre: str, args: dict[str, Any]) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
         """Ejecuta una herramienta. Devuelve (resultado_para_llm, turno_final_si_hay_permiso)."""
+        if self.progreso is not None:
+            etiquetas_vivas = {
+                'consultar_patente_vehiculo': 'Consultando patente y ficha del vehículo',
+                'buscar_clientes': 'Buscando historial del cliente en el taller',
+                'listar_y_clasificar_servicios': 'Revisando ofertas y servicios configurados del taller',
+                'listar_cotizaciones_taller': 'Revisando cotizaciones previas del taller',
+                'cotizar_servicio_con_repuestos': 'Cotizando mano de obra y repuestos reales',
+                'buscar_precios_mercado': 'Consultando precios de referencia en tiendas',
+                'proponer_cotizacion': 'Armando y verificando la cotización',
+            }
+            if nombre in etiquetas_vivas:
+                self.progreso.avanzar(f'tool:{nombre}', etiquetas_vivas[nombre])
         if nombre == 'consultar_patente_vehiculo':
             res = consultar_patente_vehiculo(self.taller, self.user, str(args.get('patente') or ''))
             return self._registrar_lectura(nombre, res), None
@@ -340,12 +353,21 @@ class _SesionV2:
         token = secrets.token_urlsafe(12)
         permiso_con_token = {**permiso, 'token': token}
         confirmacion_con_token = {**confirmacion, 'token': token}
+        bloques = list(self.bloques_ui)
+        cotizacion_card = None
+        if nombre == 'proponer_cotizacion' and propuesta.get('accion') == 'cotizacion_crear':
+            from mecanimovilapp.apps.agente_ia.services.agente_dueno_bloques import bloque_cotizacion_desde_propuesta
+            cotizacion_card = bloque_cotizacion_desde_propuesta(propuesta.get('datos') or {}, expandido_por_defecto=True)
+            bloques = [b for b in bloques if not (isinstance(b, dict) and b.get('tipo') == 'cotizacion_desglose')]
+            bloques.append(cotizacion_card)
         turno = _turno(
             haciendo='Esperando tu permiso',
             titulo=permiso.get('titulo') or 'Permiso requerido',
             resumen=resumen,
             filas=filas,
             pasos=list(self.pasos),
+            bloques_ui=bloques,
+            cotizacion=cotizacion_card,
             confirmacion=confirmacion_con_token,
             permiso=permiso_con_token,
             token=token,
@@ -568,9 +590,21 @@ def _preparar_cotizacion(sesion: _SesionV2, pedido: str) -> dict[str, Any] | Non
     return turno
 
 
-def responder_razonando(taller, texto: str, *, hilo_id=None, user=None, confirmar: str | None = None) -> dict[str, Any]:
+def responder_razonando(
+    taller,
+    texto: str,
+    *,
+    hilo_id=None,
+    user=None,
+    confirmar: str | None = None,
+    run_id: str | None = None,
+) -> dict[str, Any]:
     from mecanimovilapp.apps.agente_ia.models import AgenteDuenoMensaje as Mensaje
     from mecanimovilapp.apps.agente_ia.services.agente_dueno import _cerrar_turno, _hilo
+    from mecanimovilapp.apps.agente_ia.services.agente_dueno_progreso import ProgresoEjecucion
+
+    progreso = ProgresoEjecucion(taller.id, run_id)
+    progreso.avanzar('inicio', 'Analizando tu solicitud', porcentaje=12)
 
     hilo, _ = _hilo(taller, hilo_id, texto)
     previos = list(hilo.mensajes.order_by('-creado_en').values('rol', 'texto')[:_MAX_HISTORIAL])
@@ -583,22 +617,27 @@ def responder_razonando(taller, texto: str, *, hilo_id=None, user=None, confirma
     sesion: _SesionV2 | None = None
     if confirmar or (vigente and _SI.match(p_texto)):
         if vigente and (not confirmar or secrets.compare_digest(str(confirmar), str(vigente.get('token')))):
+            progreso.avanzar('guardar_bd', 'Guardando y verificando en base de datos', porcentaje=75)
             # Se consume antes de ejecutar: un doble toque no repite la acción.
             hilo.accion_pendiente = {}
             hilo.save(update_fields=['accion_pendiente'])
             turno = _turno(**ejecutar_propuesta(taller, hilo, vigente, user))
             turno['accion_pendiente'] = {}
+            progreso.completar('Guardado y verificado en BD')
         else:
             turno = _turno(
                 resumen='Esa propuesta ya no está vigente. Pídemela de nuevo.',
                 accion_pendiente=pendiente,
             )
+            progreso.completar('Propuesta vencida')
     elif vigente and _NO.match(p_texto):
         turno = _turno(titulo='Sin cambios', resumen='Cancelado. No guardé ni envié nada.', accion_pendiente={})
+        progreso.completar('Cancelado')
     else:
-        sesion = _SesionV2(taller, hilo, user, texto, previos)
+        sesion = _SesionV2(taller, hilo, user, texto, previos, progreso=progreso)
         turno, error = _razonar(sesion)
         if turno is None:
+            progreso.completar('No se pudo completar')
             logger.warning('Agente del taller v2 sin turno para taller=%s error=%s', taller.id, error)
             return {
                 'ok': False,
@@ -614,8 +653,15 @@ def responder_razonando(taller, texto: str, *, hilo_id=None, user=None, confirma
                 'permiso': None,
                 'abrir_whatsapp': None,
                 'pasos': list(sesion.pasos),
+                'pasos_razonamiento': progreso.exportar_pasos(),
             }
+        progreso.completar('Respuesta lista')
 
+    if not turno.get('pasos_razonamiento'):
+        turno['pasos_razonamiento'] = progreso.exportar_pasos()
+    if not turno.get('traza_fases'):
+        orq_card = turno.get('orquestacion') if isinstance(turno.get('orquestacion'), dict) else {}
+        turno['traza_fases'] = list(orq_card.get('fases_completadas') or [])
     memoria = (hilo.ultima_tarjeta or {}).get('memoria') if isinstance(hilo.ultima_tarjeta, dict) else None
     respuesta = _cerrar_turno(hilo, Mensaje, turno)
     if sesion is not None:
