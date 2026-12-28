@@ -23,6 +23,7 @@ from mecanimovilapp.apps.agente_ia.services.agente_dueno_herramientas import (
     HERRAMIENTAS_LECTURA,
     HERRAMIENTAS_PROPUESTA,
     analizar_oportunidades_y_compatibilidad,
+    conciliar_cotizacion_taller,
     buscar_catalogo_servicios,
     buscar_clientes,
     buscar_precios_mercado,
@@ -130,6 +131,24 @@ class _SesionV2:
                 marca=str(args.get('marca') or ''),
                 modelo=str(args.get('modelo') or ''),
                 enfoque=str(args.get('enfoque') or 'todo'),
+            )
+            return self._registrar_lectura(nombre, res), None
+
+        if nombre == 'conciliar_cotizacion_taller':
+            res = conciliar_cotizacion_taller(
+                self.taller,
+                self.user,
+                accion=str(args.get('accion') or ''),
+                cotizacion_id=args.get('cotizacion_id'),
+                patente=str(args.get('patente') or ''),
+                cliente=str(args.get('cliente') or ''),
+                telefono=str(args.get('telefono') or ''),
+                monto_real_clp=args.get('monto_real_clp'),
+                fecha_cita=str(args.get('fecha_cita') or ''),
+                hora_cita=str(args.get('hora_cita') or ''),
+                motivo=str(args.get('motivo') or ''),
+                dias_posponer=args.get('dias_posponer', 5),
+                hilo=self.hilo,
             )
             return self._registrar_lectura(nombre, res), None
 

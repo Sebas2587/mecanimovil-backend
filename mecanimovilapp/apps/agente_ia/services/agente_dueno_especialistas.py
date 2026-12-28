@@ -44,6 +44,7 @@ ESPECIALISTAS: dict[str, EspecialistaConfig] = {
             'listar_y_clasificar_servicios',
             'proponer_cotizacion',
             'preparar_borrador_cotizacion',
+            'conciliar_cotizacion_taller',
             'buscar_clientes',
         ),
         instruccion=(
@@ -78,6 +79,7 @@ ESPECIALISTAS: dict[str, EspecialistaConfig] = {
             'listar_cotizaciones_taller',
             'consultar_operacion_taller',
             'analizar_oportunidades_y_compatibilidad',
+            'conciliar_cotizacion_taller',
             'proponer_enviar_mensaje_cliente',
             'proponer_gestionar_caso',
         ),
@@ -99,6 +101,7 @@ ESPECIALISTAS: dict[str, EspecialistaConfig] = {
             'consultar_caja_taller',
             'consultar_entidad_taller',
             'analizar_oportunidades_y_compatibilidad',
+            'conciliar_cotizacion_taller',
             'listar_cotizaciones_taller',
             'buscar_clientes',
             'servicios_pendientes_cliente',

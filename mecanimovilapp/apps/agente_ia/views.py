@@ -633,3 +633,37 @@ class AgenteIaViewSet(viewsets.ViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         return Response(resultado)
+
+    @action(
+        detail=False,
+        methods=['post'],
+        url_path=r'dueno/cotizaciones/(?P<cotizacion_id>\d+)/conciliar',
+    )
+    def dueno_conciliar_cotizacion(self, request, cotizacion_id=None):
+        from mecanimovilapp.apps.agente_ia.services.agente_dueno_conciliacion import conciliar_cotizacion
+
+        taller = self._taller(request)
+        accion = str(request.data.get('accion') or '').strip()
+        if not accion:
+            return Response(
+                {'detail': 'Debes indicar la accion de conciliacion.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        resultado = conciliar_cotizacion(
+            taller,
+            int(cotizacion_id),
+            accion=accion,
+            usuario=request.user,
+            monto_real_clp=request.data.get('monto_real_clp'),
+            fecha_cita=str(request.data.get('fecha_cita') or ''),
+            hora_cita=str(request.data.get('hora_cita') or ''),
+            motivo=str(request.data.get('motivo') or ''),
+            dias_posponer=request.data.get('dias_posponer', 5),
+        )
+        if not resultado.get('ok'):
+            code = int(resultado.get('status') or 400)
+            return Response(
+                {'detail': resultado.get('error') or 'No se pudo conciliar la cotización.'},
+                status=code,
+            )
+        return Response(resultado)

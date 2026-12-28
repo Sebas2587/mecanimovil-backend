@@ -29,6 +29,8 @@ class TallerAgenteConfigSerializer(serializers.ModelSerializer):
             'vitrina_repuestos_habilitada',
             'vitrina_muestra_bandas',
             'consulta_casas_automatica',
+            'dias_alerta_conciliacion',
+            'dias_vencimiento_cotizacion',
             'actualizado_en',
         ]
         read_only_fields = ['actualizado_en']

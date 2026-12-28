@@ -137,7 +137,11 @@ def _clasificar_intencion(texto: str, entidades: dict[str, Any]) -> tuple[str, l
         re.search(r'\b(elimin\w*|borr\w*|anul\w*|list\w*|muestra\w*|ver\s+las|cuantas)\s+(?:la|las|el|los)?\s*cotiz', p)
     )
     pide_enviar = bool(re.search(r'\b(envia\w*|manda\w*|whatsapp|compart\w*)\b', p))
-    pide_seguimiento = bool(re.search(r'\b(seguimiento|pendientes?|sin\s+responder|recordatorio|esperando)\b', p))
+    pide_conciliar = bool(re.search(
+        r'\b(concili\w*|vino\s+(ayer|hoy)|pago\s+\$?\d|se\s+hizo|ya\s+(vino|pago|se\s+hizo|cancelo)|no\s+concreto|cancelo\s+por\s+whatsapp|agendo\s+por\s+whatsapp)\b',
+        p,
+    ))
+    pide_seguimiento = pide_conciliar or bool(re.search(r'\b(seguimiento|pendientes?|sin\s+responder|recordatorio|esperando)\b', p))
     tiene_patente = bool(entidades.get('patente'))
 
     agentes: list[str] = []
