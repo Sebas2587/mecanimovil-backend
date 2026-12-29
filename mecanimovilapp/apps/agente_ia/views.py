@@ -445,6 +445,45 @@ class AgenteIaViewSet(viewsets.ViewSet):
                 request.data.get('hilo_id'),
                 request.user,
             ))
+        if bool(request.data.get('async_mode')):
+            from mecanimovilapp.apps.agente_ia.models import AgenteDuenoTarea
+            from mecanimovilapp.apps.agente_ia.services.agente_dueno import _hilo
+            from mecanimovilapp.apps.agente_ia.services.agente_dueno_progreso import generar_run_id, normalizar_run_id
+            from mecanimovilapp.apps.agente_ia.tasks import ejecutar_tarea_agente_dueno_task
+
+            hilo, _ = _hilo(taller, request.data.get('hilo_id'), texto)
+            rid = normalizar_run_id(request.data.get('run_id')) or generar_run_id()
+            tarea = AgenteDuenoTarea.objects.create(
+                taller=taller,
+                hilo=hilo,
+                run_id=rid,
+                estado=AgenteDuenoTarea.ESTADO_EN_CURSO,
+                titulo='Tarea en segundo plano',
+                pedido_original=texto[:2000],
+                fase_actual='Tarea encolada, iniciando plan',
+                porcentaje=8,
+                en_segundo_plano=True,
+            )
+            ejecutar_tarea_agente_dueno_task.delay(
+                tarea.id,
+                taller.id,
+                texto,
+                hilo_id=hilo.id,
+                user_id=request.user.id if getattr(request.user, 'is_authenticated', False) else None,
+                confirmar=request.data.get('confirmar'),
+            )
+            return Response(
+                {
+                    'ok': True,
+                    'en_segundo_plano': True,
+                    'run_id': rid,
+                    'tarea_id': tarea.id,
+                    'hilo_id': hilo.id,
+                    'tarea': tarea.serializar_resumen(),
+                },
+                status=status.HTTP_202_ACCEPTED,
+            )
+
         from mecanimovilapp.apps.agente_ia.services.agente_dueno_razonador import responder_razonando
         return Response(responder_razonando(
             taller,
@@ -462,6 +501,49 @@ class AgenteIaViewSet(viewsets.ViewSet):
         taller = self._taller(request)
         run_id = (request.query_params.get('run_id') or '').strip()[:80]
         return Response(obtener_progreso(taller.id, run_id))
+
+    @action(detail=False, methods=['get'], url_path='dueno/tareas')
+    def dueno_tareas(self, request):
+        """Historial de tareas del Agente del taller (aislado por tenant, 403 a mecánicos)."""
+        from mecanimovilapp.apps.agente_ia.models import AgenteDuenoTarea
+
+        taller = self._taller(request)
+        qs = AgenteDuenoTarea.objects.filter(taller=taller).order_by('-actualizado_en')
+        hilo_id = (request.query_params.get('hilo_id') or '').strip()
+        if hilo_id.isdigit():
+            qs = qs.filter(hilo_id=int(hilo_id))
+        estado_q = (request.query_params.get('estado') or '').strip()
+        if estado_q:
+            estados = [e.strip() for e in estado_q.split(',') if e.strip()]
+            if estados:
+                qs = qs.filter(estado__in=estados)
+        try:
+            limit = max(1, min(50, int(request.query_params.get('limit') or 25)))
+        except (TypeError, ValueError):
+            limit = 25
+        items = [t.serializar_resumen() for t in qs[:limit]]
+        activas = qs.filter(
+            estado__in=[
+                AgenteDuenoTarea.ESTADO_EN_CURSO,
+                AgenteDuenoTarea.ESTADO_ESPERANDO_RESPUESTA,
+            ]
+        ).count()
+        return Response({
+            'tareas': items,
+            'activas_count': activas,
+            'total': qs.count(),
+        })
+
+    @action(detail=False, methods=['get'], url_path=r'dueno/tareas/(?P<tarea_id>\d+)')
+    def dueno_tarea_detalle(self, request, tarea_id=None):
+        """Detalle completo de una tarea del Agente del taller (incluye respuesta final)."""
+        from mecanimovilapp.apps.agente_ia.models import AgenteDuenoTarea
+
+        taller = self._taller(request)
+        tarea = AgenteDuenoTarea.objects.filter(pk=tarea_id, taller=taller).first()
+        if tarea is None:
+            return Response({'detail': 'Tarea no encontrada.'}, status=status.HTTP_404_NOT_FOUND)
+        return Response(tarea.serializar_detalle())
 
     @action(detail=False, methods=['get', 'post'], url_path='dueno/hilos')
     def dueno_hilos(self, request):

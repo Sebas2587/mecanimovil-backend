@@ -96,13 +96,14 @@ def _turno(**datos) -> dict[str, Any]:
 
 
 class _SesionV2:
-    def __init__(self, taller, hilo, user, texto: str, previos: list[dict[str, Any]], progreso=None):
+    def __init__(self, taller, hilo, user, texto: str, previos: list[dict[str, Any]], progreso=None, *, es_reanudacion: bool = False):
         self.taller = taller
         self.hilo = hilo
         self.user = user
         self.texto = texto
         self.previos = previos
         self.progreso = progreso
+        self.es_reanudacion = bool(es_reanudacion)
         self.pasos: list[dict[str, Any]] = []
         self.bloques_ui: list[dict[str, Any]] = []
         self._propuestas_lote: list[tuple[dict[str, Any], str, list[dict[str, Any]], dict[str, Any], dict[str, Any]]] = []
@@ -123,16 +124,45 @@ class _SesionV2:
         """Ejecuta una herramienta. Devuelve (resultado_para_llm, turno_final_si_hay_permiso)."""
         if self.progreso is not None:
             etiquetas_vivas = {
-                'consultar_patente_vehiculo': 'Consultando patente y ficha del vehículo',
-                'buscar_clientes': 'Buscando historial del cliente en el taller',
-                'listar_y_clasificar_servicios': 'Revisando ofertas y servicios configurados del taller',
-                'listar_cotizaciones_taller': 'Revisando cotizaciones previas del taller',
-                'cotizar_servicio_con_repuestos': 'Cotizando mano de obra y repuestos reales',
-                'buscar_precios_mercado': 'Consultando precios de referencia en tiendas',
-                'proponer_cotizacion': 'Armando y verificando la cotización',
+                'consultar_patente_vehiculo': ('Consultando patente y ficha del vehículo', 'Agente de Captura'),
+                'buscar_clientes': ('Buscando historial del cliente en el taller', 'Agente de Captura'),
+                'servicios_pendientes_cliente': ('Revisando servicios pendientes del cliente', 'Agente de Seguimiento'),
+                'listar_y_clasificar_servicios': ('Revisando ofertas y servicios configurados del taller', 'Agente de Taller'),
+                'buscar_catalogo_servicios': ('Buscando en catálogo de servicios', 'Agente de Taller'),
+                'buscar_vehiculo': ('Verificando compatibilidad de marca y modelo', 'Agente de Captura'),
+                'listar_cotizaciones_taller': ('Revisando cotizaciones previas del taller', 'Agente de Cotizaciones'),
+                'cotizar_servicio_con_repuestos': ('Cotizando mano de obra y repuestos reales', 'Agente de Cotizaciones'),
+                'buscar_precios_mercado': ('Consultando precios de referencia en tiendas', 'Agente de Cotizaciones'),
+                'consultar_operacion_taller': ('Consultando agenda y operación del taller', 'Agente de Taller'),
+                'consultar_caja_taller': ('Consultando ingresos, costos y caja del taller', 'Agente de Taller'),
+                'consultar_entidad_taller': ('Consultando registros del taller en BD', 'Agente de Taller'),
+                'analizar_oportunidades_y_compatibilidad': ('Analizando oportunidades y compatibilidad', 'Agente de Taller'),
+                'conciliar_cotizacion_taller': ('Conciliando cotización y verificando en BD', 'Agente de Seguimiento'),
+                'leer_memoria_taller': ('Consultando memoria y reglas del taller', 'Agente de Taller'),
+                'guardar_regla_taller': ('Guardando regla operativa del taller', 'Agente de Taller'),
+                'preparar_borrador_cotizacion': ('Preparando borrador de cotización', 'Agente de Cotizaciones'),
+                'proponer_cotizacion': ('Armando y verificando la cotización', 'Agente de Cotizaciones'),
+                'proponer_servicio': ('Preparando propuesta de servicio para tu aprobación', 'Agente de Taller'),
+                'proponer_cita': ('Preparando propuesta de cita para tu aprobación', 'Agente de Taller'),
+                'proponer_estado_orden': ('Preparando cambio de estado de orden', 'Agente de Taller'),
+                'proponer_enviar_mensaje_cliente': ('Preparando mensaje para el cliente', 'Agente de Envío'),
+                'proponer_enviar_cotizacion_cliente': ('Preparando envío de cotización al cliente', 'Agente de Envío'),
+                'proponer_cliente': ('Preparando registro de cliente para aprobar', 'Agente de Taller'),
+                'proponer_vehiculo': ('Preparando registro de vehículo para aprobar', 'Agente de Taller'),
+                'proponer_orden': ('Preparando orden de trabajo para aprobar', 'Agente de Taller'),
+                'proponer_accion_taller': ('Preparando cambio en el taller para aprobar', 'Agente de Taller'),
+                'proponer_gestionar_caso': ('Preparando gestión del caso para aprobar', 'Agente de Seguimiento'),
             }
-            if nombre in etiquetas_vivas:
-                self.progreso.avanzar(f'tool:{nombre}', etiquetas_vivas[nombre])
+            etiqueta_tool, agente_tool = etiquetas_vivas.get(
+                nombre,
+                (f'Ejecutando {nombre.replace("_", " ")}', 'Agente del taller'),
+            )
+            self.progreso.avanzar(
+                f'tool:{nombre}',
+                etiqueta_tool,
+                agente=agente_tool,
+                herramienta=nombre,
+            )
         if nombre == 'consultar_patente_vehiculo':
             res = consultar_patente_vehiculo(self.taller, self.user, str(args.get('patente') or ''))
             return self._registrar_lectura(nombre, res), None
@@ -598,55 +628,128 @@ def responder_razonando(
     user=None,
     confirmar: str | None = None,
     run_id: str | None = None,
+    tarea_existente=None,
+    en_segundo_plano: bool = False,
 ) -> dict[str, Any]:
-    from mecanimovilapp.apps.agente_ia.models import AgenteDuenoMensaje as Mensaje
+    from mecanimovilapp.apps.agente_ia.models import AgenteDuenoMensaje as Mensaje, AgenteDuenoTarea
     from mecanimovilapp.apps.agente_ia.services.agente_dueno import _cerrar_turno, _hilo
     from mecanimovilapp.apps.agente_ia.services.agente_dueno_progreso import ProgresoEjecucion
-
-    progreso = ProgresoEjecucion(taller.id, run_id)
-    progreso.avanzar('inicio', 'Analizando tu solicitud', porcentaje=12)
 
     hilo, _ = _hilo(taller, hilo_id, texto)
     previos = list(hilo.mensajes.order_by('-creado_en').values('rol', 'texto')[:_MAX_HISTORIAL])
     previos.reverse()
+
+    # Detectar si hay una tarea pausada esperando respuesta en este mismo hilo para reanudarla
+    tarea_pausada = tarea_existente
+    es_reanudacion = False
+    texto_para_agente = texto
+    if tarea_pausada is None and not confirmar:
+        cand = (
+            AgenteDuenoTarea.objects.filter(
+                taller=taller,
+                hilo=hilo,
+                estado=AgenteDuenoTarea.ESTADO_ESPERANDO_RESPUESTA,
+            )
+            .order_by('-actualizado_en')
+            .first()
+        )
+        if cand is not None:
+            tarea_pausada = cand
+            es_reanudacion = True
+            ctx = cand.contexto_reanudacion if isinstance(cand.contexto_reanudacion, dict) else {}
+            pedido_base = str(ctx.get('pedido_original') or cand.pedido_original or '').strip()
+            if pedido_base and plano(pedido_base) not in plano(texto) and not _NO.match(plano(texto)):
+                texto_para_agente = f'{pedido_base}. Respuesta del dueño: {texto}'
+
+    progreso = ProgresoEjecucion(
+        taller.id,
+        run_id,
+        hilo=hilo,
+        pedido_original=texto,
+        en_segundo_plano=en_segundo_plano,
+        tarea_existente=tarea_pausada,
+    )
+    progreso.vincular_hilo(hilo)
+    if es_reanudacion:
+        progreso.avanzar('reanudacion', 'Retomando tarea con tu respuesta', porcentaje=22)
+    else:
+        progreso.avanzar('inicio', 'Analizando tu solicitud', porcentaje=12)
+
     Mensaje.objects.create(hilo=hilo, rol=Mensaje.ROL_DUENO, texto=texto)
     pendiente = hilo.accion_pendiente if isinstance(hilo.accion_pendiente, dict) else {}
     vigente = pendiente if pendiente.get('tipo') == PROPUESTA and pendiente.get('token') else None
     p_texto = plano(texto)
 
     sesion: _SesionV2 | None = None
+    estado_final = AgenteDuenoTarea.ESTADO_COMPLETADA
+    motivo_cierre = 'Tarea completada con éxito.'
+    verificado_en_bd = False
+    evidencia_verificacion = ''
+
     if confirmar or (vigente and _SI.match(p_texto)):
         if vigente and (not confirmar or secrets.compare_digest(str(confirmar), str(vigente.get('token')))):
-            progreso.avanzar('guardar_bd', 'Guardando y verificando en base de datos', porcentaje=75)
+            progreso.establecer_plan(
+                [
+                    {'id': 'plan_confirmar', 'titulo': 'Aplicar cambio aprobado en base de datos', 'agente': 'taller', 'agente_nombre': 'Agente de Taller', 'estado': 'en_curso'},
+                    {'id': 'plan_verificar', 'titulo': 'Verificar registro guardado en BD', 'agente': 'evaluador', 'agente_nombre': 'Evaluador', 'estado': 'pendiente'},
+                ],
+                titulo='Ejecución y verificación en BD',
+            )
+            progreso.avanzar('guardar_bd', 'Guardando y verificando en base de datos', porcentaje=75, agente='Agente de Taller', paso_plan_id='plan_confirmar')
             # Se consume antes de ejecutar: un doble toque no repite la acción.
             hilo.accion_pendiente = {}
             hilo.save(update_fields=['accion_pendiente'])
             turno = _turno(**ejecutar_propuesta(taller, hilo, vigente, user))
             turno['accion_pendiente'] = {}
-            progreso.completar('Guardado y verificado en BD')
+            comp = turno.get('comprobante') if isinstance(turno.get('comprobante'), dict) else {}
+            cot_card = turno.get('cotizacion') if isinstance(turno.get('cotizacion'), dict) else {}
+            verificado_en_bd = bool(comp.get('verificado_en_bd') or cot_card.get('verificado_en_bd'))
+            evidencia_verificacion = str(comp.get('evidencia') or ('Verificado en BD' if verificado_en_bd else ''))
+            if str(turno.get('titulo') or '').lower().startswith('no pude'):
+                estado_final = AgenteDuenoTarea.ESTADO_FALLIDA
+                motivo_cierre = str(turno.get('resumen') or 'No se pudo aplicar el cambio en BD.')
+            else:
+                estado_final = AgenteDuenoTarea.ESTADO_COMPLETADA
+                motivo_cierre = 'Cambio guardado y verificado en BD.' if verificado_en_bd else 'Acción ejecutada.'
         else:
             turno = _turno(
                 resumen='Esa propuesta ya no está vigente. Pídemela de nuevo.',
                 accion_pendiente=pendiente,
             )
-            progreso.completar('Propuesta vencida')
+            estado_final = AgenteDuenoTarea.ESTADO_FALLIDA
+            motivo_cierre = 'La propuesta ya había vencido o fue consumida.'
     elif vigente and _NO.match(p_texto):
         turno = _turno(titulo='Sin cambios', resumen='Cancelado. No guardé ni envié nada.', accion_pendiente={})
-        progreso.completar('Cancelado')
+        estado_final = AgenteDuenoTarea.ESTADO_CANCELADA
+        motivo_cierre = 'Cancelada por el dueño sin aplicar cambios.'
     else:
-        sesion = _SesionV2(taller, hilo, user, texto, previos, progreso=progreso)
+        sesion = _SesionV2(
+            taller,
+            hilo,
+            user,
+            texto_para_agente,
+            previos,
+            progreso=progreso,
+            es_reanudacion=es_reanudacion,
+        )
         turno, error = _razonar(sesion)
         if turno is None:
-            progreso.completar('No se pudo completar')
+            motivo_err = str(error or 'error de conexión')
+            progreso.cerrar(
+                AgenteDuenoTarea.ESTADO_FALLIDA,
+                etiqueta='No se pudo completar',
+                motivo=motivo_err,
+                resumen=f'No pude completar el razonamiento ahora ({motivo_err}).',
+            )
             logger.warning('Agente del taller v2 sin turno para taller=%s error=%s', taller.id, error)
-            return {
+            err_payload = {
                 'ok': False,
                 'motor': MOTOR,
                 'hilo_id': hilo.id,
                 'error': error,
                 'haciendo': '',
                 'titulo': 'Agente del taller',
-                'resumen': f'No pude completar el razonamiento ahora ({error or "error de conexión"}). Intenta otra vez.',
+                'resumen': f'No pude completar el razonamiento ahora ({motivo_err}). Intenta otra vez.',
                 'filas': [],
                 'memoria_ids': [],
                 'confirmacion': None,
@@ -654,14 +757,48 @@ def responder_razonando(
                 'abrir_whatsapp': None,
                 'pasos': list(sesion.pasos),
                 'pasos_razonamiento': progreso.exportar_pasos(),
+                'tarea': progreso.exportar_tarea(),
             }
-        progreso.completar('Respuesta lista')
+            progreso.cerrar(
+                AgenteDuenoTarea.ESTADO_FALLIDA,
+                etiqueta='No se pudo completar',
+                motivo=motivo_err,
+                resumen=err_payload['resumen'],
+                respuesta_payload=err_payload,
+            )
+            return err_payload
+
+        estado_final = str(turno.get('estado_tarea') or AgenteDuenoTarea.ESTADO_COMPLETADA)
+        motivo_cierre = str(turno.get('motivo_cierre') or 'Tarea completada con éxito.')
+        comp = turno.get('comprobante') if isinstance(turno.get('comprobante'), dict) else {}
+        cot_card = turno.get('cotizacion') if isinstance(turno.get('cotizacion'), dict) else {}
+        verificado_en_bd = bool(comp.get('verificado_en_bd') or cot_card.get('verificado_en_bd'))
+        evidencia_verificacion = str(comp.get('evidencia') or ('Verificado en BD' if verificado_en_bd else ''))
 
     if not turno.get('pasos_razonamiento'):
         turno['pasos_razonamiento'] = progreso.exportar_pasos()
     if not turno.get('traza_fases'):
         orq_card = turno.get('orquestacion') if isinstance(turno.get('orquestacion'), dict) else {}
         turno['traza_fases'] = list(orq_card.get('fases_completadas') or [])
+
+    # Actualizar estado de la tarea antes de exportar su resumen al turno
+    if estado_final == AgenteDuenoTarea.ESTADO_ESPERANDO_RESPUESTA:
+        progreso.pausar_esperando_respuesta(
+            motivo_cierre,
+            preguntas=turno.get('preguntas_aclaratorias') or [],
+            contexto=turno.get('contexto_reanudacion') or {'pedido_original': texto_para_agente},
+        )
+    else:
+        progreso.cerrar(
+            estado_final,
+            etiqueta=AgenteDuenoTarea.ETIQUETAS_ESTADO.get(estado_final, 'Respuesta lista'),
+            motivo=motivo_cierre,
+            resumen=str(turno.get('resumen') or '')[:500],
+            verificado_en_bd=verificado_en_bd,
+            evidencia=evidencia_verificacion,
+        )
+    turno['tarea'] = progreso.exportar_tarea()
+
     memoria = (hilo.ultima_tarjeta or {}).get('memoria') if isinstance(hilo.ultima_tarjeta, dict) else None
     respuesta = _cerrar_turno(hilo, Mensaje, turno)
     if sesion is not None:
@@ -672,6 +809,11 @@ def responder_razonando(
     respuesta['motor'] = MOTOR
     respuesta['opciones'] = turno.get('opciones') or []
     respuesta['permiso'] = turno.get('permiso')
+    respuesta['tarea'] = turno['tarea']
     if respuesta.get('confirmacion') and turno.get('token'):
         respuesta['confirmacion']['token'] = turno['token']
+
+    # Persistir payload completo en la tarea para recuperación automática tras recargar / 2do plano
+    progreso.respuesta_payload = dict(respuesta)
+    progreso._persistir(finalizar=estado_final != AgenteDuenoTarea.ESTADO_ESPERANDO_RESPUESTA)
     return respuesta
