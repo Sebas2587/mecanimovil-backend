@@ -60,6 +60,7 @@ _MARKDOWN_CRUDO_RE = re.compile(r'(^#{1,6}\s+|^\s*---\s*$|\*\*|^\s*\*\s{2,})', r
 
 _MAX_PASOS_ESPECIALISTA = 8
 _MAX_CICLOS_CRITICO = 2
+_MAX_REINTENTOS_HERRAMIENTA = 2
 
 
 @dataclass
@@ -76,6 +77,9 @@ class EstadoOrquestacion:
     cotizacion_calculada: dict[str, Any] | None = None
     procedimientos_previos: list[dict[str, Any]] = field(default_factory=list)
     herramientas_ejecutadas: list[str] = field(default_factory=list)
+    errores_herramientas: list[dict[str, Any]] = field(default_factory=list)
+    herramientas_exitosas: int = 0
+    reintentos_bucle: int = 0
     agentes_participantes: list[dict[str, Any]] = field(default_factory=list)
     fases_completadas: list[str] = field(default_factory=list)
     evaluador_resultado: dict[str, Any] = field(
@@ -388,7 +392,22 @@ def _ejecutar_bucle_especialistas(
     system_inst = _prompt_orquestado(estado, feedback_critico=feedback_critico)
     contents = _construir_contents(sesion.previos, sesion.texto)
 
+    progreso = getattr(sesion, 'progreso', None)
+    fallos_por_herramienta: dict[str, int] = {}
+
     for indice in range(_MAX_PASOS_ESPECIALISTA):
+        iteracion_num = indice + 1
+        if progreso is not None:
+            agente_actual = obtener_especialista(estado.agentes_asignados[0]).nombre if estado.agentes_asignados else 'Agente del taller'
+            progreso.avanzar(
+                f'iter_{iteracion_num}',
+                f'Ejecutando paso {iteracion_num} del plan',
+                detalle=f'Iteración {iteracion_num}/{_MAX_PASOS_ESPECIALISTA}',
+                porcentaje=min(80, 46 + iteracion_num * 5),
+                agente=agente_actual,
+                iteracion=iteracion_num,
+            )
+
         decision, error = _llamar_gemini_con_herramientas(
             contents=contents,
             function_declarations=decls,
@@ -405,15 +424,56 @@ def _ejecutar_bucle_especialistas(
                 contents.append({'role': 'model', 'parts': model_parts})
             response_parts: list[dict[str, Any]] = []
             turnos_permiso: list[dict[str, Any]] = []
+            hubo_error_en_iter = False
             for fc in function_calls:
                 nombre = str(fc.get('name') or '').strip()
                 args = fc.get('args') if isinstance(fc.get('args'), dict) else {}
-                try:
-                    resultado_llm, turno_permiso = sesion.ejecutar_herramienta(nombre, args)
-                except Exception:
-                    logger.exception('Orquestador multi-agente: falló herramienta %s', nombre)
-                    resultado_llm, turno_permiso = {'error': f'La herramienta {nombre} falló.'}, None
+                if fallos_por_herramienta.get(nombre, 0) >= _MAX_REINTENTOS_HERRAMIENTA:
+                    resultado_llm, turno_permiso = {
+                        'error': (
+                            f'Se alcanzó el límite de {_MAX_REINTENTOS_HERRAMIENTA} reintentos para {nombre}. '
+                            'Usa una alternativa o informa con claridad al dueño qué faltó.'
+                        ),
+                        'limite_reintentos': True,
+                    }, None
+                else:
+                    try:
+                        resultado_llm, turno_permiso = sesion.ejecutar_herramienta(nombre, args)
+                    except Exception as exc:
+                        logger.exception('Orquestador multi-agente: falló herramienta %s', nombre)
+                        resultado_llm, turno_permiso = {'error': f'La herramienta {nombre} falló: {exc}'}, None
+
                 estado.herramientas_ejecutadas.append(nombre)
+                es_error_tool = isinstance(resultado_llm, dict) and (
+                    bool(resultado_llm.get('error')) or resultado_llm.get('ok') is False
+                ) and turno_permiso is None
+                if es_error_tool:
+                    hubo_error_en_iter = True
+                    fallos_por_herramienta[nombre] = fallos_por_herramienta.get(nombre, 0) + 1
+                    estado.reintentos_bucle += 1
+                    msg_err = str(resultado_llm.get('error') or 'Error al ejecutar herramienta')[:180]
+                    estado.errores_herramientas.append({
+                        'herramienta': nombre,
+                        'iteracion': iteracion_num,
+                        'error': msg_err,
+                    })
+                    if progreso is not None:
+                        progreso.registrar_reintento(
+                            f'{nombre}: {msg_err}',
+                            iteracion=iteracion_num,
+                            herramienta=nombre,
+                        )
+                    # Instruir explícitamente al modelo para reintentar o cambiar de enfoque
+                    if isinstance(resultado_llm, dict) and not resultado_llm.get('limite_reintentos'):
+                        resultado_llm = {
+                            **resultado_llm,
+                            'instruccion_bucle': (
+                                'Revisa el error, corrige los parámetros o prueba otra herramienta alternativa '
+                                'para completar la tarea. Si falta un dato del dueño, pídelo con claridad.'
+                            ),
+                        }
+                else:
+                    estado.herramientas_exitosas += 1
                 # Actualizar blackboard según herramienta ejecutada
                 if nombre == 'consultar_patente_vehiculo' and isinstance(resultado_llm, dict):
                     estado.vehiculo_resuelto = resultado_llm
@@ -632,6 +692,179 @@ def detectar_datos_faltantes_cotizacion(
     return preguntas[:3]
 
 
+
+_CONTINUAR_IGUAL_RE = re.compile(
+    r'\b(hazlo\s+igual|cotiz\w*\s+igual|con\s+lo\s+que\s+tienes|sin\s+preguntar|asi\s+nomas|así\s+nomás|adelante\s+igual)\b',
+    re.IGNORECASE,
+)
+
+
+def detectar_datos_faltantes_tarea(
+    intencion: str,
+    texto: str,
+    entidades: dict[str, Any],
+    *,
+    vehiculo_resuelto: dict[str, Any] | None = None,
+    previos: list[dict[str, Any]] | None = None,
+    es_reanudacion: bool = False,
+) -> tuple[list[dict[str, Any]], str, str]:
+    """
+    Detecta de 1 a 3 datos críticos faltantes para CUALQUIER tipo de tarea antes de ejecutar.
+    Devuelve (preguntas, titulo_tarjeta, contexto_tarjeta).
+    No bloquea si ya vienen los datos mínimos, si el dueño pide avanzar igual o en reanudaciones
+    cuando ya respondió.
+    """
+    raw = (texto or '').strip()
+    p = plano(raw)
+    if _CONTINUAR_IGUAL_RE.search(p):
+        return [], '', ''
+
+    if intencion in ('cotizacion', 'cotizacion_con_repuestos'):
+        # Si el dueño pide enviar una cotización existente o ya indica precio + destinatario, no frenar pidiendo vehículo.
+        if re.search(r'\b(su|la|esa|esta)\s+cotiz\w*\b', p) and re.search(r'\b(envia\w*|manda\w*|whatsapp|compart\w*)\b', p):
+            return [], '', ''
+        if re.search(r'\$\s*\d{2,3}[.\d]*', raw) and (entidades.get('cliente_telefono') or re.search(r'\+?\d{8,}', raw)):
+            return [], '', ''
+        pregs = detectar_datos_faltantes_cotizacion(raw, entidades, vehiculo_resuelto, previos)
+        return (
+            pregs,
+            'Para afinar tu cotización',
+            'Responde tocando una opción o escribiendo el detalle, o pídeme que cotice igual con lo que tengo.',
+        )
+
+    # Si es una reanudación donde el dueño ya respondió con datos concretos, no volver a frenar salvo vacío total.
+    if es_reanudacion and len(p.split()) >= 2:
+        return [], '', ''
+
+    contexto_dueno = ' '.join(
+        str(m.get('texto') or '')
+        for m in (previos or [])[-3:]
+        if isinstance(m, dict) and m.get('rol') == 'dueno'
+    )
+    combinado = f'{contexto_dueno} {raw}'.strip()
+    p_comb = plano(combinado)
+    preguntas: list[dict[str, Any]] = []
+
+    # Caso A: Crear un nuevo servicio del taller sin nombre ni precio
+    pide_crear_servicio = bool(re.search(r'\b(quiero\s+crear|crea\w*|agrega\w*|nuevo)\s+(?:un\s+)?(servicio|oferta)\b', p))
+    if pide_crear_servicio:
+        tiene_precio = bool(re.search(r'\$?\s*\d{3,}', combinado))
+        tiene_nombre = bool(re.search(
+            r'\b(cambio|frenos|pastillas|aceite|embrague|correa|afinamiento|scanner|diagnostico|alineacion|balanceo|mantencion|bateria|amortiguador|suspension|lavado|pulido)\b',
+            p_comb,
+        ))
+        if not tiene_nombre:
+            preguntas.append({
+                'id': 'nombre_servicio',
+                'campo': 'servicio',
+                'pregunta': '¿Cómo se llama el servicio que quieres crear?',
+                'opciones': [
+                    {'etiqueta': 'Cambio de aceite y filtro', 'envia': 'Crear servicio Cambio de aceite y filtro'},
+                    {'etiqueta': 'Cambio de pastillas de freno', 'envia': 'Crear servicio Cambio de pastillas de freno'},
+                    {'etiqueta': 'Diagnóstico con scanner', 'envia': 'Crear servicio Diagnóstico con scanner'},
+                ],
+            })
+        if not tiene_precio:
+            preguntas.append({
+                'id': 'precio_servicio',
+                'campo': 'precio',
+                'pregunta': '¿Cuál es el precio de mano de obra (CLP) y si incluye repuestos?',
+                'opciones': [
+                    {'etiqueta': '$25.000 solo mano de obra', 'envia': f'{raw} a $25.000 solo mano de obra'},
+                    {'etiqueta': '$45.000 solo mano de obra', 'envia': f'{raw} a $45.000 solo mano de obra'},
+                    {'etiqueta': 'Cotizar con repuestos', 'envia': f'{raw} con repuestos incluidos'},
+                ],
+            })
+        if preguntas:
+            return (
+                preguntas[:3],
+                'Faltan datos para crear el servicio',
+                'Respóndeme estos puntos y dejo el servicio listo para confirmar en tu catálogo.',
+            )
+
+    # Caso B: Agendar una cita sin fecha/hora o sin cliente
+    pide_agendar = bool(re.search(r'\b(agend\w*|reserv\w*|program\w*)\s+(?:una\s+)?(cita|hora|visita|trabajo)\b', p))
+    if pide_agendar:
+        tiene_fecha_hora = bool(re.search(
+            r'\b(hoy|manana|mañana|lunes|martes|miercoles|jueves|viernes|sabado|\d{1,2}[:h]\d{0,2}|\d{1,2}/\d{1,2}|\d{4}-\d{2}-\d{2}|am|pm|tarde|mañana)\b',
+            p_comb,
+        ))
+        tiene_cliente = bool(entidades.get('cliente_nombre') or entidades.get('cliente_telefono') or entidades.get('patente'))
+        if not tiene_cliente:
+            preguntas.append({
+                'id': 'cliente_cita',
+                'campo': 'cliente',
+                'pregunta': '¿Para qué cliente o patente agendamos la cita?',
+                'opciones': [
+                    {'etiqueta': 'Usar último cliente del chat', 'envia': f'{raw} para el último cliente pendiente'},
+                ],
+            })
+        if not tiene_fecha_hora:
+            preguntas.append({
+                'id': 'fecha_hora_cita',
+                'campo': 'fecha_hora',
+                'pregunta': '¿Para qué día y hora quieres agendarla?',
+                'opciones': [
+                    {'etiqueta': 'Hoy 16:00', 'envia': f'{raw} para hoy a las 16:00'},
+                    {'etiqueta': 'Mañana 10:00', 'envia': f'{raw} para mañana a las 10:00'},
+                    {'etiqueta': 'Mañana 15:00', 'envia': f'{raw} para mañana a las 15:00'},
+                ],
+            })
+        if preguntas:
+            return (
+                preguntas[:3],
+                'Para agendar la cita',
+                'Confírmame estos datos y te dejo la cita lista para aprobar.',
+            )
+
+    # Caso C: Enviar mensaje / WhatsApp a un cliente sin destinatario claro
+    if intencion == 'envio_cliente':
+        tiene_dest = bool(
+            entidades.get('cliente_nombre')
+            or entidades.get('cliente_telefono')
+            or entidades.get('patente')
+            or re.search(r'#\d+|cotizacion\s+\d+|\+?\d{8,}', p_comb)
+            or re.search(r'\ba\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñ]{2,}', combinado)
+        )
+        if not tiene_dest:
+            preguntas.append({
+                'id': 'destinatario_envio',
+                'campo': 'cliente',
+                'pregunta': '¿A qué cliente (nombre, teléfono o patente) quieres enviarle el mensaje?',
+                'opciones': [
+                    {'etiqueta': 'Ver clientes pendientes', 'envia': 'Muéstrame los clientes pendientes de respuesta'},
+                ],
+            })
+            return (
+                preguntas,
+                '¿A quién le enviamos el mensaje?',
+                'Indícame el cliente o patente y te preparo el envío para tu aprobación.',
+            )
+
+    # Caso D: Cambiar estado de una orden sin indicar el estado destino
+    pide_estado_orden = bool(re.search(r'\b(cambi\w*|actualiz\w*|pas\w*|marc\w*)\s+(?:el\s+)?estado\s+(?:de\s+)?(?:la\s+)?orden\b', p))
+    if pide_estado_orden:
+        tiene_destino = bool(re.search(r'\b(diagnostico|reparacion|espera|lista|entregada|completada|cancelada|en\s+proceso)\b', p_comb))
+        if not tiene_destino:
+            preguntas.append({
+                'id': 'estado_orden_destino',
+                'campo': 'estado',
+                'pregunta': '¿A qué estado quieres pasar la orden?',
+                'opciones': [
+                    {'etiqueta': 'En reparación', 'envia': f'{raw} a estado en reparación'},
+                    {'etiqueta': 'Lista para entrega', 'envia': f'{raw} a estado lista para entrega'},
+                    {'etiqueta': 'Entregada', 'envia': f'{raw} a estado entregada'},
+                ],
+            })
+            return (
+                preguntas,
+                '¿A qué estado pasamos la orden?',
+                'Elige el nuevo estado y preparo la actualización verificada en BD.',
+            )
+
+    return [], '', ''
+
+
 def _evaluar_turno_critico(estado: EstadoOrquestacion, turno: dict[str, Any]) -> tuple[bool, list[str], str | None]:
     """
     Fase 5 — Evaluador / Crítico: revisa criterios objetivos de éxito antes de entregar.
@@ -674,6 +907,14 @@ def _evaluar_turno_critico(estado: EstadoOrquestacion, turno: dict[str, Any]) ->
     if _DICE_HECHO_RE.search(plano(resumen)) and not turno.get('permiso') and not turno.get('comprobante'):
         observaciones.append('La respuesta afirma un cambio en BD sin haber generado propuesta de permiso ni verificación.')
         return False, observaciones, estado.agentes_asignados[-1] if estado.agentes_asignados else 'taller'
+
+    # Criterio 5: Todas las herramientas invocadas fallaron por error técnico/transitorio y no se logró alternativa ni permiso
+    if estado.errores_herramientas and estado.herramientas_exitosas == 0 and not turno.get('permiso'):
+        ult_err = str(estado.errores_herramientas[-1].get('error') or 'Error de herramienta')
+        es_definitivo = bool(re.search(r'no\s+encontr|no\s+existe|no\s+pertenece|sin\s+permiso|403|404|limite\s+de\s+\d+\s+reintentos', plano(ult_err)))
+        if not es_definitivo and len(resumen.strip()) < 25:
+            observaciones.append(f'Las herramientas ejecutadas fallaron ({ult_err}); reintentar con enfoque alternativo.')
+            return False, observaciones, estado.agentes_asignados[-1] if estado.agentes_asignados else 'taller'
 
     return True, observaciones, None
 
@@ -810,68 +1051,141 @@ def orquestar_turno_dueno(sesion) -> tuple[dict[str, Any] | None, str | None]:
 
     # Fase 2: Planificación y descomposición (Planner + consulta de aprendizajes)
     if progreso is not None:
-        progreso.avanzar('fase_2', 'Planificando pasos y revisando historial del taller', porcentaje=30)
+        progreso.avanzar('fase_2', 'Planificando pasos y revisando historial del taller', porcentaje=26)
     fase_2_planificacion(estado)
+
+    # Acuse de recibo inmediato con plan estructurado visible para el dueño
+    if progreso is not None:
+        titulos_intencion = {
+            'cotizacion': 'Cotización para el taller',
+            'cotizacion_con_repuestos': 'Cotización con repuestos',
+            'envio_cliente': 'Envío al cliente',
+            'seguimiento_cliente': 'Seguimiento y conciliación',
+            'consulta_patente': 'Consulta de patente y ficha',
+            'gestion_taller': 'Gestión del taller',
+        }
+        plan_pasos = [
+            {
+                'id': f'plan_{idx + 1}_{p.get("agente") or "taller"}',
+                'titulo': p.get('objetivo') or p.get('nombre') or f'Paso {idx + 1}',
+                'agente': p.get('agente') or 'taller',
+                'agente_nombre': p.get('nombre') or 'Agente del taller',
+                'estado': 'pendiente',
+            }
+            for idx, p in enumerate(estado.plan)
+        ]
+        plan_pasos.append({
+            'id': 'plan_verificacion',
+            'titulo': 'Verificar consistencia y entregar resultado',
+            'agente': 'evaluador',
+            'agente_nombre': 'Evaluador',
+            'estado': 'pendiente',
+        })
+        progreso.establecer_plan(
+            plan_pasos,
+            titulo=titulos_intencion.get(estado.intencion, 'Tarea del agente'),
+            intencion=estado.intencion,
+        )
 
     # Fase 3 y 4: Asignación, enrutamiento y ejecución con estado compartido
     estado.fases_completadas.append('3. Asignación a especialistas')
     if 'captura' in estado.agentes_asignados:
         if progreso is not None:
-            progreso.avanzar('fase_3', 'Consultando patente, vehículo y cliente', porcentaje=45)
+            progreso.avanzar(
+                'fase_3',
+                'Consultando patente, vehículo y cliente',
+                porcentaje=40,
+                agente='Agente de Captura',
+                paso_plan_id='captura',
+            )
         _ejecutar_captura_deterministica(estado)
 
-    # Preguntas aclaratorias antes de cotizar si faltan datos críticos reales
-    if estado.intencion in ('cotizacion', 'cotizacion_con_repuestos'):
-        preguntas = detectar_datos_faltantes_cotizacion(
-            sesion.texto,
-            estado.entidades,
-            estado.vehiculo_resuelto,
-            sesion.previos,
+    # Preguntas proactivas generalizadas para CUALQUIER tarea si faltan datos críticos
+    es_reanudacion = bool(getattr(sesion, 'es_reanudacion', False))
+    preguntas, titulo_preg, contexto_preg = detectar_datos_faltantes_tarea(
+        estado.intencion,
+        sesion.texto,
+        estado.entidades,
+        vehiculo_resuelto=estado.vehiculo_resuelto,
+        previos=sesion.previos,
+        es_reanudacion=es_reanudacion,
+    )
+    if preguntas:
+        agente_preg = 'cotizaciones' if estado.intencion in ('cotizacion', 'cotizacion_con_repuestos') else (estado.agentes_asignados[0] if estado.agentes_asignados else 'taller')
+        if progreso is not None:
+            progreso.avanzar(
+                'aclaracion',
+                'Preparando preguntas rápidas para completar la tarea',
+                porcentaje=82,
+                agente=obtener_especialista(agente_preg).nombre,
+            )
+        estado.registrar_agente(agente_preg, 'Detectó datos clave faltantes y solicitó aclaración')
+        estado.fases_completadas.append('4. Preguntas aclaratorias para completar la tarea')
+        card_preguntas = bloque_preguntas_aclaratorias(
+            preguntas,
+            titulo=titulo_preg or 'Necesito un dato para continuar',
+            contexto=contexto_preg or 'Responde tocando una opción o escribiendo el detalle para retomar esta tarea.',
         )
-        if preguntas:
-            if progreso is not None:
-                progreso.avanzar('aclaracion', 'Preparando preguntas rápidas para afinar la cotización', porcentaje=85)
-            estado.registrar_agente('cotizaciones', 'Detectó datos clave faltantes para afinar la cotización')
-            estado.fases_completadas.append('4. Preguntas aclaratorias para afinar cotización')
-            card_preguntas = bloque_preguntas_aclaratorias(
-                preguntas,
-                titulo='Para afinar tu cotización',
-                contexto='Responde tocando una opción o escribiendo el detalle, o pídeme que cotice igual con lo que tengo.',
-            )
-            bloques_aclaracion = list(sesion.bloques_ui) + [card_preguntas]
-            chips_rapidos: list[str] = []
-            for q in preguntas:
-                for op in (q.get('opciones') or [])[:2]:
-                    et = str(op.get('envia') or op.get('etiqueta') or '').strip()
-                    if et and et not in chips_rapidos:
-                        chips_rapidos.append(et)
-            if 'Cotiza igual con lo que tienes' not in chips_rapidos:
-                chips_rapidos.append('Cotiza igual con lo que tienes')
-            resumen_preg = 'Antes de armar la cotización, ayúdame a confirmar estos datos para que los precios queden exactos:'
-            card_orq = bloque_orquestacion(
-                intencion=estado.intencion,
-                fases_completadas=estado.fases_completadas,
-                agentes=estado.agentes_participantes,
-                evaluador={'aprobado': True, 'ciclos': 1, 'observaciones': []},
-                aprendizaje=None,
-            )
-            turno_aclaracion = {
-                'haciendo': 'Necesito afinar algunos datos',
-                'titulo': 'Para afinar tu cotización',
-                'resumen': resumen_preg,
-                'filas': [],
-                'pasos': list(sesion.pasos),
-                'bloques_ui': bloques_aclaracion,
-                'preguntas_aclaratorias': preguntas,
-                'opciones': chips_rapidos[:5],
-                'orquestacion': card_orq,
-                'traza_fases': list(estado.fases_completadas),
-                'accion_pendiente': {},
-            }
-            return turno_aclaracion, None
+        bloques_aclaracion = list(sesion.bloques_ui) + [card_preguntas]
+        chips_rapidos: list[str] = []
+        for q in preguntas:
+            for op in (q.get('opciones') or [])[:2]:
+                et = str(op.get('envia') or op.get('etiqueta') or '').strip()
+                if et and et not in chips_rapidos:
+                    chips_rapidos.append(et)
+        if estado.intencion in ('cotizacion', 'cotizacion_con_repuestos') and 'Cotiza igual con lo que tienes' not in chips_rapidos:
+            chips_rapidos.append('Cotiza igual con lo que tienes')
+        resumen_preg = (
+            'Antes de armar la cotización, ayúdame a confirmar estos datos para que los precios queden exactos:'
+            if estado.intencion in ('cotizacion', 'cotizacion_con_repuestos')
+            else 'Antes de continuar con esta tarea, necesito confirmar estos datos:'
+        )
+        card_orq = bloque_orquestacion(
+            intencion=estado.intencion,
+            fases_completadas=estado.fases_completadas,
+            agentes=estado.agentes_participantes,
+            evaluador={'aprobado': True, 'ciclos': 1, 'observaciones': []},
+            aprendizaje=None,
+        )
+        turno_aclaracion = {
+            'haciendo': 'Esperando tu respuesta',
+            'titulo': titulo_preg or 'Necesito un dato para continuar',
+            'resumen': resumen_preg,
+            'filas': [],
+            'pasos': list(sesion.pasos),
+            'bloques_ui': bloques_aclaracion,
+            'preguntas_aclaratorias': preguntas,
+            'opciones': chips_rapidos[:5],
+            'orquestacion': card_orq,
+            'traza_fases': list(estado.fases_completadas),
+            'accion_pendiente': {},
+            'estado_tarea': 'esperando_respuesta',
+            'motivo_cierre': 'Pausada esperando tu respuesta para retomar en este mismo hilo.',
+            'contexto_reanudacion': {
+                'pedido_original': sesion.texto,
+                'intencion': estado.intencion,
+                'entidades': estado.entidades,
+            },
+        }
+        return turno_aclaracion, None
 
+    etiquetas_fase_4 = {
+        'cotizacion': 'Cotizando mano de obra y ofertas del taller',
+        'cotizacion_con_repuestos': 'Cotizando repuestos, mano de obra y ofertas del taller',
+        'envio_cliente': 'Preparando mensaje y documento para el cliente',
+        'seguimiento_cliente': 'Revisando pendientes y conciliaciones del taller',
+        'consulta_patente': 'Verificando ficha e historial del vehículo',
+        'gestion_taller': 'Ejecutando consulta y gestión en el taller',
+    }
     if progreso is not None:
-        progreso.avanzar('fase_4', 'Cotizando repuestos, mano de obra y ofertas del taller', porcentaje=62)
+        esp_activo = obtener_especialista(estado.agentes_asignados[-1]).nombre if estado.agentes_asignados else 'Agente del taller'
+        progreso.avanzar(
+            'fase_4',
+            etiquetas_fase_4.get(estado.intencion, 'Ejecutando pasos del plan'),
+            porcentaje=56,
+            agente=esp_activo,
+            paso_plan_id=estado.agentes_asignados[-1] if estado.agentes_asignados else 'taller',
+        )
     turno, error = _ejecutar_bucle_especialistas(estado)
     if turno is None:
         return None, error
@@ -938,7 +1252,28 @@ def orquestar_turno_dueno(sesion) -> tuple[dict[str, Any] | None, str | None]:
     )
     if progreso is not None:
         progreso.avanzar('fase_6', 'Armando tarjeta y resumen final', porcentaje=95)
+
+    # Determinar estado explícito de cierre de la tarea
+    if turno.get('permiso') or turno.get('preguntas_aclaratorias'):
+        estado_cierre = 'esperando_respuesta'
+        motivo_cierre = (
+            'Esperando tu aprobación para aplicar los cambios en BD.'
+            if turno.get('permiso')
+            else 'Esperando tu respuesta para continuar.'
+        )
+    elif estado.errores_herramientas and estado.herramientas_exitosas == 0 and not turno.get('permiso'):
+        estado_cierre = 'fallida'
+        motivo_cierre = '; '.join(observaciones_totales) or str(estado.errores_herramientas[-1].get('error') or 'Falló la ejecución de herramientas.')
+    elif not aprobado or (estado.errores_herramientas and estado.herramientas_exitosas > 0):
+        estado_cierre = 'parcial'
+        motivo_cierre = '; '.join(observaciones_totales) or 'Se completó parcialmente; hubo pasos con error que requieren revisión.'
+    else:
+        estado_cierre = 'completada'
+        motivo_cierre = 'Tarea completada y validada.'
+
     turno['bloques_ui'] = bloques
     turno['orquestacion'] = card_orq
     turno['traza_fases'] = list(estado.fases_completadas)
+    turno['estado_tarea'] = estado_cierre
+    turno['motivo_cierre'] = motivo_cierre
     return turno, None

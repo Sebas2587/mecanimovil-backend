@@ -316,3 +316,45 @@ def notificar_escalamiento_humano(
     except Exception as exc:
         logger.warning('No se pudo encolar push escalamiento agente: %s', exc)
     _emitir_ws_agente(proveedor_user_id, 'agente_ia_escalamiento', **data)
+
+
+def notificar_tarea_agente_dueno(*, taller_id: int, tarea) -> None:
+    """Notifica al dueño del taller cuando finaliza una tarea larga o en segundo plano del Agente."""
+    from mecanimovilapp.apps.usuarios.models import Notificacion, Taller
+    from mecanimovilapp.apps.usuarios.tasks import send_expo_push_notification
+
+    taller = Taller.objects.select_related('usuario').filter(pk=taller_id).first()
+    usuario = getattr(taller, 'usuario', None) if taller else None
+    if not usuario:
+        return
+
+    titulo = f'Agente: {tarea.estado_etiqueta}'
+    resumen = (tarea.resultado_resumen or tarea.motivo_cierre or tarea.titulo or 'Tarea finalizada').strip()
+    mensaje = resumen[:220]
+    data = {
+        'type': 'agente_dueno_tarea_finalizada',
+        'tarea_id': tarea.id,
+        'run_id': tarea.run_id,
+        'hilo_id': tarea.hilo_id,
+        'estado': tarea.estado,
+    }
+    try:
+        Notificacion.crear_unica(
+            usuario,
+            tipo='system',
+            titulo=titulo[:120],
+            mensaje=mensaje,
+            data=data,
+            ventana_horas=1,
+            dedup_key={'type': 'agente_dueno_tarea_finalizada', 'tarea_id': tarea.id, 'estado': tarea.estado},
+        )
+    except Exception as exc:
+        logger.warning('No se pudo guardar notificación interna de tarea=%s: %s', tarea.id, exc)
+    try:
+        send_expo_push_notification.delay(usuario.id, titulo[:120], mensaje, data)
+    except Exception as exc:
+        logger.debug('No se pudo encolar push de tarea=%s: %s', tarea.id, exc)
+    try:
+        _emitir_ws_agente(usuario.id, 'agente_dueno_tarea_finalizada', **data)
+    except Exception as exc:
+        logger.debug('No se pudo emitir WS de tarea=%s: %s', tarea.id, exc)

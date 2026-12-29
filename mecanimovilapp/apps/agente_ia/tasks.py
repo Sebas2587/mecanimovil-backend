@@ -286,3 +286,52 @@ def expirar_cotizaciones_estancadas_task() -> dict:
     except Exception:
         logger.exception('Error expirando cotizaciones estancadas')
         return {'ok': False, 'error': 'internal'}
+
+
+@shared_task(
+    bind=True,
+    name='agente_ia.ejecutar_tarea_agente_dueno',
+    queue='default',
+    max_retries=1,
+    default_retry_delay=5,
+)
+def ejecutar_tarea_agente_dueno_task(
+    self,
+    tarea_id: int,
+    taller_id: int,
+    texto: str,
+    *,
+    hilo_id: int | None = None,
+    user_id: int | None = None,
+    confirmar: str | None = None,
+) -> dict:
+    from django.contrib.auth import get_user_model
+    from mecanimovilapp.apps.agente_ia.models import AgenteDuenoTarea
+    from mecanimovilapp.apps.agente_ia.services.agente_dueno_razonador import responder_razonando
+    from mecanimovilapp.apps.usuarios.models import Taller
+
+    taller = Taller.objects.filter(pk=taller_id).first()
+    tarea = AgenteDuenoTarea.objects.filter(pk=tarea_id, taller_id=taller_id).first()
+    if taller is None or tarea is None:
+        return {'ok': False, 'error': 'Tarea o taller no encontrado'}
+
+    User = get_user_model()
+    user = User.objects.filter(pk=user_id).first() if user_id else None
+    try:
+        return responder_razonando(
+            taller,
+            texto,
+            hilo_id=hilo_id or tarea.hilo_id,
+            user=user,
+            confirmar=confirmar,
+            run_id=tarea.run_id,
+            tarea_existente=tarea,
+            en_segundo_plano=True,
+        )
+    except Exception as exc:
+        logger.exception('Error ejecutando tarea en segundo plano agente_dueno=%s', tarea_id)
+        tarea.estado = AgenteDuenoTarea.ESTADO_FALLIDA
+        tarea.motivo_cierre = f'Error inesperado en segundo plano: {exc}'[:500]
+        tarea.finalizado_en = timezone.now()
+        tarea.save(update_fields=['estado', 'motivo_cierre', 'finalizado_en', 'actualizado_en'])
+        return {'ok': False, 'error': str(exc), 'tarea_id': tarea_id}

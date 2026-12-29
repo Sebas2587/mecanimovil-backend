@@ -792,3 +792,130 @@ class ConciliacionCotizacion(models.Model):
 
     def __str__(self):
         return f'Conciliación Cot#{self.cotizacion_id} ({self.estado})'
+
+
+class AgenteDuenoTarea(models.Model):
+    """Ciclo de vida persistido de cada tarea ejecutada por el Agente del taller."""
+
+    ESTADO_EN_CURSO = 'en_curso'
+    ESTADO_ESPERANDO_RESPUESTA = 'esperando_respuesta'
+    ESTADO_COMPLETADA = 'completada'
+    ESTADO_PARCIAL = 'parcial'
+    ESTADO_FALLIDA = 'fallida'
+    ESTADO_CANCELADA = 'cancelada'
+
+    ESTADO_CHOICES = [
+        (ESTADO_EN_CURSO, 'Trabajando'),
+        (ESTADO_ESPERANDO_RESPUESTA, 'Esperando tu respuesta'),
+        (ESTADO_COMPLETADA, 'Completada con éxito'),
+        (ESTADO_PARCIAL, 'Completada parcialmente'),
+        (ESTADO_FALLIDA, 'Falló'),
+        (ESTADO_CANCELADA, 'Cancelada'),
+    ]
+
+    ETIQUETAS_ESTADO = {
+        ESTADO_EN_CURSO: 'Trabajando',
+        ESTADO_ESPERANDO_RESPUESTA: 'Esperando tu respuesta',
+        ESTADO_COMPLETADA: 'Completada con éxito',
+        ESTADO_PARCIAL: 'Completada parcialmente',
+        ESTADO_FALLIDA: 'Falló',
+        ESTADO_CANCELADA: 'Cancelada',
+    }
+
+    taller = models.ForeignKey(
+        'usuarios.Taller',
+        on_delete=models.CASCADE,
+        related_name='tareas_agente_dueno',
+    )
+    hilo = models.ForeignKey(
+        AgenteDuenoHilo,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='tareas',
+    )
+    run_id = models.CharField(max_length=80, db_index=True)
+    estado = models.CharField(
+        max_length=24,
+        choices=ESTADO_CHOICES,
+        default=ESTADO_EN_CURSO,
+        db_index=True,
+    )
+    intencion = models.CharField(max_length=60, blank=True, default='')
+    titulo = models.CharField(max_length=160, blank=True, default='Tarea del agente')
+    pedido_original = models.TextField(blank=True, default='')
+    contexto_reanudacion = models.JSONField(default=dict, blank=True)
+    plan = models.JSONField(default=list, blank=True)
+    pasos = models.JSONField(default=list, blank=True)
+    agente_activo = models.CharField(max_length=80, blank=True, default='')
+    herramienta_activa = models.CharField(max_length=80, blank=True, default='')
+    fase_actual = models.CharField(max_length=160, blank=True, default='Analizando tu solicitud')
+    detalle_actual = models.CharField(max_length=240, blank=True, default='')
+    porcentaje = models.PositiveSmallIntegerField(default=10)
+    iteracion_actual = models.PositiveSmallIntegerField(default=0)
+    max_iteraciones = models.PositiveSmallIntegerField(default=6)
+    reintentos = models.PositiveSmallIntegerField(default=0)
+    verificado_en_bd = models.BooleanField(default=False)
+    evidencia_verificacion = models.CharField(max_length=255, blank=True, default='')
+    motivo_cierre = models.TextField(blank=True, default='')
+    resultado_resumen = models.TextField(blank=True, default='')
+    preguntas_pendientes = models.JSONField(default=list, blank=True)
+    respuesta_payload = models.JSONField(default=dict, blank=True)
+    en_segundo_plano = models.BooleanField(default=False)
+    notificado_en = models.DateTimeField(null=True, blank=True)
+    creado_en = models.DateTimeField(auto_now_add=True)
+    actualizado_en = models.DateTimeField(auto_now=True)
+    finalizado_en = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        verbose_name = 'Tarea del agente del taller'
+        verbose_name_plural = 'Tareas del agente del taller'
+        ordering = ['-actualizado_en']
+        indexes = [
+            models.Index(fields=['taller', '-actualizado_en'], name='agente_tarea_taller_act'),
+            models.Index(fields=['taller', 'estado'], name='agente_tarea_taller_est'),
+            models.Index(fields=['taller', 'run_id'], name='agente_tarea_taller_run'),
+        ]
+
+    @property
+    def estado_etiqueta(self) -> str:
+        return self.ETIQUETAS_ESTADO.get(self.estado, self.estado)
+
+    def serializar_resumen(self) -> dict:
+        return {
+            'id': self.id,
+            'run_id': self.run_id,
+            'hilo_id': self.hilo_id,
+            'estado': self.estado,
+            'estado_etiqueta': self.estado_etiqueta,
+            'intencion': self.intencion,
+            'titulo': self.titulo,
+            'pedido_original': self.pedido_original[:300],
+            'plan': list(self.plan or []),
+            'pasos': list(self.pasos or [])[-12:],
+            'agente_activo': self.agente_activo,
+            'herramienta_activa': self.herramienta_activa,
+            'fase_actual': self.fase_actual,
+            'detalle_actual': self.detalle_actual,
+            'porcentaje': self.porcentaje,
+            'iteracion_actual': self.iteracion_actual,
+            'max_iteraciones': self.max_iteraciones,
+            'reintentos': self.reintentos,
+            'verificado_en_bd': self.verificado_en_bd,
+            'evidencia_verificacion': self.evidencia_verificacion,
+            'motivo_cierre': self.motivo_cierre,
+            'resultado_resumen': self.resultado_resumen[:500],
+            'preguntas_pendientes': list(self.preguntas_pendientes or []),
+            'en_segundo_plano': self.en_segundo_plano,
+            'creado_en': self.creado_en.isoformat() if self.creado_en else None,
+            'actualizado_en': self.actualizado_en.isoformat() if self.actualizado_en else None,
+            'finalizado_en': self.finalizado_en.isoformat() if self.finalizado_en else None,
+        }
+
+    def serializar_detalle(self) -> dict:
+        data = self.serializar_resumen()
+        data['respuesta'] = self.respuesta_payload if isinstance(self.respuesta_payload, dict) and self.respuesta_payload else None
+        return data
+
+    def __str__(self):
+        return f'Tarea#{self.id} [{self.estado}] {self.titulo[:40]}'
