@@ -424,9 +424,10 @@ class ProgresoEjecucion:
         ]
 
     def exportar_tarea(self) -> dict[str, Any]:
-        if self.tarea is not None:
-            return self.tarea.serializar_resumen()
-        return self._construir_payload(incluir_respuesta=False)
+        # Tiempo activo de este turno; no incluye la espera de una respuesta del dueño.
+        data = self.tarea.serializar_resumen() if self.tarea is not None else self._construir_payload(incluir_respuesta=False)
+        data['duracion_segundos'] = round(max(0.0, (timezone.now() - self._iniciado_en).total_seconds()), 1)
+        return data
 
 
 def obtener_progreso(taller_id: int, run_id: str | None) -> dict[str, Any]:
