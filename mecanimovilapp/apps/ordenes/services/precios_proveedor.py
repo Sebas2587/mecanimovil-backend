@@ -175,10 +175,15 @@ def lineas_pendientes_precio(cotizacion) -> list[dict[str, Any]]:
         CERTEZA_CONFIRMADO,
         backfill_certeza,
     )
+    from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.revision_sugerencias import (
+        linea_cuenta_en_total,
+    )
 
     out: list[dict[str, Any]] = []
     for r in cotizacion.repuestos or []:
         if not isinstance(r, dict):
+            continue
+        if not linea_cuenta_en_total(r):
             continue
         certeza = backfill_certeza(r)
         if certeza in (CERTEZA_CONFIRMADO, CERTEZA_ASUMIDO):
@@ -273,6 +278,10 @@ def aplicar_confirmacion_linea(
 
 def aplicar_asumir_lineas(cotizacion, repuesto_ids: list[str], *, modo: str = 'techo') -> int:
     """Fija el unitario. `ficha` = precio publicado; `techo` = tope de mostrador."""
+    from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.revision_sugerencias import (
+        linea_cuenta_en_total,
+    )
+
     ids = {str(i) for i in (repuesto_ids or []) if i}
     usar_ficha = str(modo or 'techo').strip().lower() == 'ficha'
     reps = list(cotizacion.repuestos or [])
@@ -280,6 +289,8 @@ def aplicar_asumir_lineas(cotizacion, repuesto_ids: list[str], *, modo: str = 't
     now = timezone.now().isoformat()
     for i, r in enumerate(reps):
         if not isinstance(r, dict):
+            continue
+        if not linea_cuenta_en_total(r):
             continue
         if ids and str(r.get('id') or '') not in ids:
             continue
