@@ -39,6 +39,11 @@ class CajaPeriodoView(APIView):
         taller, miembro, rol = _contexto(request)
         if taller is None:
             return Response({'detail': 'Taller no encontrado.'}, status=status.HTTP_404_NOT_FOUND)
+        if rol == 'supervisor' and not (miembro and miembro.tiene_permiso('cobros')):
+            return Response(
+                {'code': 'sin_permiso', 'detail': 'No tienes permiso para ver cobros y caja.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         try:
             desde = date.fromisoformat(request.query_params.get('desde') or '')
             hasta = date.fromisoformat(request.query_params.get('hasta') or '')
@@ -83,6 +88,11 @@ class CajaCobroManualView(APIView):
                 {'code': 'sin_permiso', 'detail': 'Un mecánico no registra cobros.'},
                 status=status.HTTP_403_FORBIDDEN,
             )
+        if rol == 'supervisor' and not (miembro and miembro.tiene_permiso('cobros')):
+            return Response(
+                {'code': 'sin_permiso', 'detail': 'No tienes permiso para registrar cobros.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         cuerpo = request.data if isinstance(request.data, dict) else {}
         ancla_tipo = str(cuerpo.get('ancla_tipo') or '')
         ancla_id = str(cuerpo.get('ancla_id') or '')
@@ -117,9 +127,10 @@ class CajaCostoView(APIView):
         taller, _miembro, rol = _contexto(request)
         if taller is None:
             return Response({'detail': 'Taller no encontrado.'}, status=status.HTTP_404_NOT_FOUND)
-        if rol not in {'mandante', 'supervisor'}:
+        # Opción más restrictiva: costos internos del taller solo para el dueño (mandante).
+        if rol != 'mandante':
             return Response(
-                {'code': 'sin_permiso', 'detail': 'Solo el taller registra costos.'},
+                {'code': 'sin_permiso', 'detail': 'Solo el dueño del taller registra costos internos.'},
                 status=status.HTTP_403_FORBIDDEN,
             )
         cuerpo = request.data if isinstance(request.data, dict) else {}

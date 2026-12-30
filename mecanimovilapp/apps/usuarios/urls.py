@@ -2,6 +2,7 @@ from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from . import views
 from . import privacy_views
+from . import views_acceso_equipo
 
 router = DefaultRouter()
 router.register(r'usuarios', views.UsuarioViewSet)
@@ -14,6 +15,7 @@ router.register(r'direcciones', views.DireccionUsuarioViewSet)
 router.register(r'documentos-onboarding', views.DocumentoOnboardingViewSet)
 router.register(r'horarios-proveedor', views.HorarioProveedorViewSet)
 router.register(r'taller/equipo', views.MiembroTallerViewSet, basename='miembro-taller')
+router.register(r'taller/invitaciones', views_acceso_equipo.InvitacionMiembroTallerViewSet, basename='invitacion-miembro-taller')
 router.register(r'mechanics/me/service-areas', views.MechanicServiceAreaViewSet, basename='mechanicservicearea')
 router.register(r'chilean-communes', views.ChileanCommuneViewSet, basename='chileancommune')
 router.register(r'taller-direcciones', views.TallerDireccionViewSet, basename='tallerdireccion')
@@ -26,6 +28,10 @@ urlpatterns = [
     path('google-login/', views.google_login, name='google_login'),
     path('google-login-proveedor/', views.google_login_proveedor, name='google_login_proveedor'),
     path('login-proveedor/', views.login_proveedor, name='login_proveedor'),
+    path('login-codigo/solicitar/', views_acceso_equipo.solicitar_codigo_proveedor, name='solicitar-codigo-proveedor'),
+    path('login-codigo/verificar/', views_acceso_equipo.verificar_codigo_proveedor, name='verificar-codigo-proveedor'),
+    path('invitaciones/validar/', views_acceso_equipo.validar_invitacion_equipo, name='validar-invitacion-equipo'),
+    path('invitaciones/aceptar/', views_acceso_equipo.aceptar_invitacion_equipo, name='aceptar-invitacion-equipo'),
     path('logout/', views.logout_user, name='logout'),
     path('change-password/', views.change_password, name='change-password'),
     path('forgot-password/', views.forgot_password, name='forgot-password'),

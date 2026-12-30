@@ -2058,3 +2058,54 @@ class ProviderReviewsSummarySerializer(serializers.Serializer):
     total_reviews = serializers.IntegerField()
     rating_breakdown = serializers.DictField()
     reviews = ResenaSerializer(many=True)
+
+
+class InvitacionMiembroTallerSerializer(serializers.ModelSerializer):
+    rol_display = serializers.CharField(source='get_rol_display', read_only=True)
+    estado_display = serializers.CharField(source='get_estado_display', read_only=True)
+    esta_expirada = serializers.BooleanField(read_only=True)
+    invitado_por_nombre = serializers.SerializerMethodField(read_only=True)
+    especialidades_detalle = serializers.SerializerMethodField(read_only=True)
+
+    class Meta:
+        from .models import InvitacionMiembroTaller
+        model = InvitacionMiembroTaller
+        fields = [
+            'id', 'email', 'nombre', 'rol', 'rol_display',
+            'permisos', 'especialidades', 'especialidades_detalle',
+            'modalidad_tecnico', 'estado', 'estado_display',
+            'esta_expirada', 'expira_en', 'aceptada_en',
+            'reenvios', 'invitado_por_nombre',
+            'fecha_creacion', 'fecha_actualizacion',
+        ]
+        read_only_fields = [
+            'id', 'estado', 'estado_display', 'esta_expirada',
+            'expira_en', 'aceptada_en', 'reenvios',
+            'invitado_por_nombre', 'fecha_creacion', 'fecha_actualizacion',
+        ]
+
+    def get_invitado_por_nombre(self, obj):
+        if not obj.invitado_por_id:
+            return None
+        u = obj.invitado_por
+        return f'{u.first_name} {u.last_name}'.strip() or u.username
+
+    def get_especialidades_detalle(self, obj):
+        return [{'id': c.id, 'nombre': c.nombre} for c in obj.especialidades.all()]
+
+
+class CrearInvitacionMiembroSerializer(serializers.Serializer):
+    email = serializers.EmailField()
+    nombre = serializers.CharField(max_length=150, required=False, allow_blank=True, default='')
+    rol = serializers.ChoiceField(choices=['mecanico', 'supervisor'], default='mecanico')
+    permisos = serializers.DictField(child=serializers.BooleanField(), required=False, default=dict)
+    especialidades = serializers.PrimaryKeyRelatedField(
+        many=True,
+        queryset=CategoriaServicio.objects.all(),
+        required=False,
+    )
+    modalidad_tecnico = serializers.ChoiceField(
+        choices=['en_taller', 'a_domicilio', 'ambas'],
+        required=False,
+        default='en_taller',
+    )

@@ -1131,7 +1131,7 @@ def consultar_periodo(
             'reembolsos_clp': r,
             'neto_clp': n,
         })
-    ver_costos = rol in {'mandante', 'supervisor'}
+    ver_costos = (rol == 'mandante')
     casos = _casos_periodo(taller, movimientos, ver_costos=ver_costos)
     
     # Aggregate parts/labor breakdown across all casos for resumen

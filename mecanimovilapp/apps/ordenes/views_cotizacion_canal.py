@@ -55,9 +55,11 @@ class CotizacionCanalViewSet(viewsets.ModelViewSet):
     http_method_names = ['get', 'post', 'patch', 'delete', 'head', 'options']
 
     def _taller_contexto(self):
-        taller, _miembro, rol = resolver_contexto_taller(self.request.user)
+        taller, miembro, rol = resolver_contexto_taller(self.request.user)
         if taller is None or rol == 'mecanico':
             raise PermissionDenied('Solo mandante o supervisor pueden gestionar cotizaciones.')
+        if rol == 'supervisor' and not (miembro and miembro.tiene_permiso('cotizaciones')):
+            raise PermissionDenied('No tienes permiso para gestionar cotizaciones.')
         return taller, rol
 
     def _get_conversation(self, conversation_id: int) -> Conversation:
@@ -69,10 +71,7 @@ class CotizacionCanalViewSet(viewsets.ModelViewSet):
         return conversation
 
     def get_queryset(self):
-        try:
-            taller, _rol = self._taller_contexto()
-        except PermissionDenied:
-            return CotizacionCanal.objects.none()
+        taller, _rol = self._taller_contexto()
         qs = CotizacionCanal.objects.filter(taller=taller).select_related(
             'taller',
             'conversation',
@@ -1265,16 +1264,15 @@ class CotizacionCanalPlantillaViewSet(viewsets.ModelViewSet):
     http_method_names = ['get', 'post', 'delete', 'head', 'options']
 
     def _taller(self):
-        taller, _miembro, rol = resolver_contexto_taller(self.request.user)
+        taller, miembro, rol = resolver_contexto_taller(self.request.user)
         if taller is None or rol == 'mecanico':
             raise PermissionDenied('Solo mandante o supervisor pueden gestionar plantillas.')
+        if rol == 'supervisor' and not (miembro and miembro.tiene_permiso('cotizaciones')):
+            raise PermissionDenied('No tienes permiso para gestionar plantillas de cotización.')
         return taller
 
     def get_queryset(self):
-        try:
-            taller = self._taller()
-        except PermissionDenied:
-            return CotizacionCanalPlantilla.objects.none()
+        taller = self._taller()
         return CotizacionCanalPlantilla.objects.filter(taller=taller)
 
     def list(self, request, *args, **kwargs):

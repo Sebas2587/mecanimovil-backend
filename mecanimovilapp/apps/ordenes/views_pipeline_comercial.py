@@ -5,6 +5,7 @@ from urllib.parse import unquote
 
 from rest_framework import permissions, status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 
 from mecanimovilapp.apps.ordenes.permissions import IsProveedor
@@ -23,6 +24,10 @@ class PipelineComercialViewSet(viewsets.ViewSet):
 
     def _contexto(self, request):
         taller_ctx, miembro_ctx, rol_ctx = resolver_contexto_taller(request.user)
+        if rol_ctx == 'mecanico':
+            raise PermissionDenied('Los mecánicos no tienen acceso a cotizaciones ni historial comercial.')
+        if rol_ctx == 'supervisor' and not (miembro_ctx and miembro_ctx.tiene_permiso('cotizaciones')):
+            raise PermissionDenied('No tienes permiso para ver cotizaciones ni historial comercial.')
         miembro_param = request.query_params.get('miembro_taller')
         miembro_id = None
         if rol_ctx == 'mecanico' and miembro_ctx is not None:
