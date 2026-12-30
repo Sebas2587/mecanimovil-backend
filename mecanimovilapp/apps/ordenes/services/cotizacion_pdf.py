@@ -183,7 +183,12 @@ def _lineas(data: dict) -> list[dict]:
         unit_min = int(rep.get('precio_min_clp') or 0) if es_est else 0
         unit_max = int(rep.get('precio_max_clp') or 0) if es_est else 0
         marca = (rep.get('marca_repuesto') or '').strip()
-        comentario = (rep.get('comentario') or '').strip()
+        from mecanimovilapp.apps.ordenes.services.transparencia_linea import (
+            comentario_cliente, descripcion_envases, envases_mixtos,
+        )
+        comentario = comentario_cliente(rep)
+        descripcion = str(rep.get('descripcion_envases') or descripcion_envases(rep) or '')
+        mixto = bool(rep.get('envases_mixtos')) or envases_mixtos(rep)
         especificacion = (rep.get('especificacion') or '').strip()
         meta = ' · '.join(p for p in (especificacion, marca, comentario) if p)
         rows.append({
@@ -196,6 +201,8 @@ def _lineas(data: dict) -> list[dict]:
             'unitario_max': unit_max,
             'subtotal': unit * qty,
             'meta': meta,
+            'descripcion_envases': descripcion,
+            'envases_mixtos': bool(descripcion and mixto),
         })
     return rows
 
@@ -603,7 +610,17 @@ def _row_height(pdf: DocumentoPDF, row: dict, desc_w: float) -> float:
     name_h = _measure(pdf, desc_w, row['nombre'], 4.6, 9.5, bold=True)
     meta_h = _measure(pdf, desc_w, row['meta'], 3.8, 7.5) if row['meta'] else 0
     qty_h = 4.0
+    if row.get('descripcion_envases'):
+        qty_h = max(qty_h, _measure(pdf, max(20.0, desc_w - 22), _cantidad_pdf(row), 3.8, 7.5))
     return max(11.0, name_h + meta_h + qty_h + 2.2)
+
+
+def _cantidad_pdf(row: dict) -> str:
+    if row.get('descripcion_envases'):
+        return str(row['descripcion_envases'])
+    unit_label = _rango_clp(row.get('unitario_min'), row.get('unitario_max'), row['unitario'])
+    qty = f"{row['qty']} {row['unit_label']}".strip()
+    return f"{qty} × {unit_label}"
 
 
 def _draw_lineas(pdf: DocumentoPDF, rows: list[dict], data: dict | None = None) -> None:
@@ -670,25 +687,28 @@ def _draw_lineas(pdf: DocumentoPDF, rows: list[dict], data: dict | None = None) 
         badge_bg, badge_fg = (SOFT, SELECTION_TEXT) if is_mo else (TONAL, MUTED)
         cy = y + name_h + 0.2
         badge_w = _badge(pdf, x0 + PAD, cy, row['tipo'], badge_bg, badge_fg)
-        qty = f"{row['qty']} {row['unit_label']}".strip()
         unit_label = _rango_clp(row.get('unitario_min'), row.get('unitario_max'), row['unitario'])
+        cantidad_txt = _cantidad_pdf(row)
         _text(
             pdf,
             x0 + PAD + badge_w + 2,
             cy + 0.2,
             desc_w - badge_w - 2,
-            f"{qty} × {unit_label}",
+            cantidad_txt,
             3.8,
             7.5,
             color=MUTED,
         )
         cy += 4.4
+        if row.get('descripcion_envases'):
+            extra_h = _measure(pdf, desc_w - badge_w - 2, cantidad_txt, 3.8, 7.5)
+            cy += max(0.0, extra_h - 4.0)
         if row['meta']:
             _text(pdf, x0 + PAD, cy, desc_w, row['meta'], 3.8, 7.5, color=MUTED)
         mid_y = y + 0.4
         _text(
             pdf, x0 + PAD + desc_w, mid_y, amt_w,
-            unit_label, 4.6, 8.5, color=MUTED, align='R',
+            '—' if row.get('envases_mixtos') else unit_label, 4.6, 8.5, color=MUTED, align='R',
         )
         qty_n = int(row.get('qty') or 1) or 1
         lo = int(row.get('unitario_min') or 0) * qty_n

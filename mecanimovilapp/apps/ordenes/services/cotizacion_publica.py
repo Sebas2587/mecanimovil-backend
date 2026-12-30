@@ -259,6 +259,12 @@ def _repuestos_publicos(
     for item in repuestos or []:
         if not isinstance(item, dict) or not linea_visible_cliente(item):
             continue
+        from mecanimovilapp.apps.ordenes.services.transparencia_linea import (
+            comentario_cliente,
+            descripcion_envases,
+            envases_mixtos,
+        )
+        original = item
         item = sanear_notas_linea(
             item,
             marca=marca,
@@ -268,6 +274,12 @@ def _repuestos_publicos(
             cilindraje=cilindraje,
         )
         pub = {k: item[k] for k in _REPUESTO_PUBLICO_KEYS if k in item}
+        if 'comentario' in pub or 'comentario' in original:
+            pub['comentario'] = comentario_cliente(original)
+        descripcion = descripcion_envases(original)
+        if descripcion:
+            pub['descripcion_envases'] = descripcion
+            pub['envases_mixtos'] = envases_mixtos(original)
         if como_estimacion:
             lo, hi = rango_publico_repuesto(item)
             pub['precio_min_clp'] = lo
@@ -495,6 +507,34 @@ def serializar_cotizacion_publica(
     if not meta.get(META_EMISION_PENDIENTE) or not isinstance(snap, dict) or not snap:
         return data
     frozen = dict(snap)
+    from mecanimovilapp.apps.ordenes.services.transparencia_linea import comentario_cliente
+    actuales = {
+        str(r.get('id')): r for r in (cotizacion.repuestos or [])
+        if isinstance(r, dict) and r.get('id')
+    }
+    lineas_congeladas = []
+    for r in snap.get('repuestos') or []:
+        if not isinstance(r, dict):
+            lineas_congeladas.append(r)
+            continue
+        copia = dict(r)
+        actual = actuales.get(str(r.get('id') or '')) or {}
+        mismo = bool(actual) and str(actual.get('comentario') or '').strip() == str(r.get('comentario') or '').strip()
+        if 'comentario' in copia:
+            copia['comentario'] = comentario_cliente(
+                {**(actual if mismo else {}), 'comentario': copia.get('comentario')}
+            )
+        if not copia.get('descripcion_envases') and actual:
+            vivo = next((x for x in data.get('repuestos') or [] if str(x.get('id') or '') == str(r.get('id'))), {})
+            if vivo.get('descripcion_envases') and all(
+                str(vivo.get(k) or '') == str(r.get(k) or '')
+                for k in ('nombre', 'cantidad', 'precio_unitario_clp')
+            ):
+                copia['descripcion_envases'] = vivo['descripcion_envases']
+                copia['envases_mixtos'] = vivo.get('envases_mixtos', False)
+        lineas_congeladas.append(copia)
+    if 'repuestos' in snap:
+        frozen['repuestos'] = lineas_congeladas
     frozen['taller'] = data.get('taller')
     frozen['visto_en'] = data.get('visto_en')
     frozen['fecha_expiracion_publica'] = data.get('fecha_expiracion_publica')

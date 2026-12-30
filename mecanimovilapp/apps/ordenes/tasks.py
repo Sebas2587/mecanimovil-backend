@@ -1612,6 +1612,14 @@ def buscar_precios_web_cotizacion_task(self, cotizacion_id: int):
             cot.repuestos = [
                 normalizar_linea_tienda(
                     r, pedido=_pedido_txt, margen_pct=float(_margen_taller) if _margen_taller else None,
+                    vehiculo={
+                        'marca': cot.vehiculo_marca or '',
+                        'modelo': cot.vehiculo_modelo or '',
+                        'anio': cot.vehiculo_anio or '',
+                        'motor': ' '.join(x for x in (cot.tipo_motor or '', cot.vehiculo_cilindraje or '') if x),
+                        'cilindraje': cot.vehiculo_cilindraje or '',
+                    },
+                    metadata_requerimientos=dict(cot.metadata or {}),
                 ) if isinstance(r, dict) else r
                 for r in (cot.repuestos or [])
             ]
@@ -1630,6 +1638,10 @@ def buscar_precios_web_cotizacion_task(self, cotizacion_id: int):
         for _k in ('completitud', 'completitud_segundo_plano', 'dudas'):
             if _k in _meta_ahora and _k not in meta:
                 meta[_k] = _meta_ahora[_k]
+        for _k in ('requerimientos_vehiculo', 'requerimientos_busquedas', 'requerimientos_paginas'):
+            _actual_req = cot.metadata or {}
+            if isinstance(_actual_req, dict) and _k in _actual_req:
+                meta[_k] = _actual_req[_k]
         if _meta_ahora.get('servicios_lineas'):
             _mo = 0
             for _l in _meta_ahora['servicios_lineas']:

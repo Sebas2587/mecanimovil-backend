@@ -195,6 +195,8 @@ def normalizar_linea_tienda(
     margen_pct: float | None = None,
     leer_html: Callable[[str], str] | None = None,
     verificar: bool = True,
+    vehiculo: dict | None = None,
+    metadata_requerimientos: dict | None = None,
 ) -> dict:
     """Deja la línea con precio de envase verificado, envases y margen una vez."""
     from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.busqueda_web_repuestos import (
@@ -290,6 +292,29 @@ def normalizar_linea_tienda(
                 ]
                 html_ficha = _leer_url(url, leer_html)
                 break
+    evidencia_reutilizada = False
+    if vehiculo and rep.get('precio_tienda_verificado') is True:
+        from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.requerimiento_vehiculo import (
+            _es_fluido,
+            _aplicar_requerimiento,
+            evidencia_desde_paginas,
+            evidencia_ficha_producto,
+        )
+        req_actual = rep.get('requerimiento_vehiculo') if isinstance(rep.get('requerimiento_vehiculo'), dict) else {}
+        previo_ficha = req_actual.get('origen') == 'ficha_producto'
+        if not _es_fluido(rep) and (
+            not req_actual or req_actual.get('estado') == 'sin_fuente' or previo_ficha
+        ):
+            evidencia = evidencia_desde_paginas(rep, vehiculo, metadata_requerimientos or {})
+            if not evidencia and html_ficha:
+                evidencia = evidencia_ficha_producto(rep, html_ficha, vehiculo)
+            if evidencia:
+                _aplicar_requerimiento(rep, evidencia, False)
+                evidencia_reutilizada = evidencia.get('estado') == 'con_fuente'
+            elif previo_ficha and html_ficha:
+                rep['requerimiento_vehiculo'] = {'estado': 'sin_fuente', 'fuentes': []}
+                _marcar_por_confirmar(rep, 'Requerimiento del vehículo sin fuente citada.')
+
     estado_compat, motivo_compat = compatibilidad_producto(rep, titulo + ' ' + html_ficha)
     if estado_compat == 'contradice':
         reemplazo = next(
@@ -303,6 +328,9 @@ def normalizar_linea_tienda(
                 rep['nombre_producto'] = str(reemplazo['nombre_producto'])[:200]
                 titulo = rep['nombre_producto']
             precio_tienda = _entero(reemplazo.get('precio_unitario_clp'))
+            if reemplazo.get('tienda'):
+                rep['proveedor_nombre'] = str(reemplazo['tienda'])[:200]
+            html_ficha = _leer_url(url, leer_html)
             rep['precio_tienda_verificado'] = True
             estado_compat = 'cumple'
         else:
@@ -310,6 +338,32 @@ def normalizar_linea_tienda(
     elif estado_compat == 'sin_comprobar' and motivo_compat:
         _marcar_por_confirmar(rep, motivo_compat)
     rep['compatibilidad_producto'] = estado_compat
+    if evidencia_reutilizada:
+        rep['motivos_por_confirmar'] = [
+            m for m in (rep.get('motivos_por_confirmar') or [])
+            if m != 'Requerimiento del vehículo sin fuente citada.'
+        ]
+
+    if rep.get('precio_tienda_verificado') is True:
+        from mecanimovilapp.apps.ordenes.services.transparencia_linea import tienda_de_ficha, tienda_declarada
+        tienda_linea = tienda_de_ficha(rep)
+        declarada = tienda_declarada(html_ficha)
+        if declarada and tienda_linea:
+            from mecanimovilapp.apps.ordenes.services.transparencia_linea import host as _host_linea
+            if tienda_linea == _host_linea(url):
+                tienda_linea = declarada
+        if tienda_linea:
+            from mecanimovilapp.apps.ordenes.services.transparencia_linea import misma_tienda
+            anterior_casa = str(rep.get('casa_repuesto_nombre') or '').strip()
+            if anterior_casa and not misma_tienda(anterior_casa, tienda_linea, url):
+                rep.pop('casa_sucursal', None)
+                rep.pop('casa_telefono', None)
+            rep['tienda_ficha'] = tienda_linea
+            rep['tienda_ficha_url'] = url
+            rep['proveedor_nombre'] = tienda_linea
+            rep['casa_repuesto_nombre'] = tienda_linea
+            if rep.get('tienda_ml'):
+                rep['tienda_ml'] = tienda_linea
 
     rep['precio_tienda_clp'] = precio_tienda
     envase = litros_envase(titulo)
@@ -345,8 +399,8 @@ def normalizar_linea_tienda(
             rep['litros_requeridos'] = requeridos
             rep['litros_requeridos_origen'] = origen
             rep['envases'] = [
-                {'litros': e['litros'], 'precio_tienda_clp': e['precio']} for e in combo
-            ] or [{'litros': envase, 'precio_tienda_clp': precio_tienda}] * n_envases
+                {'litros': e['litros'], 'precio_tienda_clp': e['precio'], 'url': str(e.get('url') or '')} for e in combo
+            ] or [{'litros': envase, 'precio_tienda_clp': precio_tienda, 'url': url} for _ in range(n_envases)]
             rep['cantidad'] = n_envases
             costo_total_envases = sum(_entero(e.get('precio_tienda_clp')) for e in rep['envases'])
             # Precio unitario = costo promedio por envase si hay formatos distintos.
@@ -634,8 +688,8 @@ def recalcular_con_litros_taller(rep: dict, litros: float, margen_pct=None) -> d
         combo = combinacion_envases(float(litros), opciones)
         n = len(combo) or envases_para_cubrir(float(litros), envase)
         rep['envases'] = [
-            {'litros': e['litros'], 'precio_tienda_clp': e['precio']} for e in combo
-        ] or [{'litros': envase, 'precio_tienda_clp': precio_tienda}] * n
+            {'litros': e['litros'], 'precio_tienda_clp': e['precio'], 'url': str(e.get('url') or '')} for e in combo
+        ] or [{'litros': envase, 'precio_tienda_clp': precio_tienda, 'url': str(rep.get('url_producto') or '')} for _ in range(n)]
         rep['cantidad'] = n
         unit = int(round(sum(_entero(e['precio_tienda_clp']) for e in rep['envases']) / max(1, n)))
         pct = _num(margen_pct if margen_pct is not None else rep.get('margen_aplicado_pct'))

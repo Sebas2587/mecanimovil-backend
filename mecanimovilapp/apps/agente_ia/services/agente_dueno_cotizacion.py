@@ -1354,7 +1354,10 @@ def _detalle_repuesto(rep: dict, buscando: bool) -> str:
     if rep.get('especificacion_pendiente'):
         partes.append('Falta confirmar la variante de esta pieza.')
     partes.append(_origen_precio(rep, buscando))
-    comentario = (rep.get('comentario') or '').strip()
+    from mecanimovilapp.apps.ordenes.services.transparencia_linea import comentario_cliente
+    comentario = str((rep.get('comentario') or '')).strip()
+    if rep.get('url_producto') and rep.get('precio_tienda_verificado') is True:
+        comentario = comentario_cliente(rep)
     if comentario:
         partes.append(comentario)
     return '. '.join(parte for parte in partes if parte)
@@ -1367,8 +1370,9 @@ def _origen_precio(rep: dict, buscando: bool) -> str:
 
     fuente = str(rep.get('fuente_marketplace') or '').strip().lower()
     precio = int(rep.get('precio_unitario_clp') or 0)
+    from mecanimovilapp.apps.ordenes.services.transparencia_linea import tienda_de_ficha
     tienda = nombre_tienda_visible(
-        str(rep.get('casa_repuesto_nombre') or rep.get('proveedor_nombre') or rep.get('tienda_ml') or '')
+        tienda_de_ficha(rep) or str(rep.get('casa_repuesto_nombre') or rep.get('proveedor_nombre') or rep.get('tienda_ml') or '')
     )
     if fuente in ('catalogo', 'catálogo', 'proveedor'):
         return 'Precio del taller.'

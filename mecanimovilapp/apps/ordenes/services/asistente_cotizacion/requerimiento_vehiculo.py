@@ -241,6 +241,12 @@ def resolver_requerimientos(
         if isinstance(guardado, dict) and guardado.get('vehiculo') == veh_clave:
             _aplicar_requerimiento(rep, guardado, fluido)
             continue
+        if not fluido:
+            reutilizada = evidencia_desde_paginas(rep, vehiculo, metadata)
+            if reutilizada:
+                cache[clave] = reutilizada
+                _aplicar_requerimiento(rep, reutilizada, fluido)
+                continue
         if not permitir_busqueda:
             continue
         if t_inicio is not None and LIMITE_TAREA_S - (time.monotonic() - t_inicio) < MINIMO_RESTANTE_S:
@@ -266,6 +272,19 @@ def resolver_requerimientos(
             if not html:
                 continue
             texto = _texto_plano(html)
+            fragmentos = _fragmentos_html(html)
+            paginas_leidas = [
+                p for p in (metadata.get('requerimientos_paginas') or [])
+                if isinstance(p, dict) and not (p.get('url') == url and p.get('vehiculo') == veh_clave)
+            ]
+            # Solo fragmentos que pueden traer una referencia, con tamaño acotado.
+            utiles = [fr[:400] for fr in fragmentos if re.search(r'\d', fr)]
+            paginas_leidas.append({
+                'url': url, 'fecha': ahora_iso(), 'vehiculo': veh_clave,
+                'nombra_vehiculo': bool(pagina_nombra_vehiculo(texto, vehiculo)),
+                'fragmentos': utiles[:60],
+            })
+            metadata['requerimientos_paginas'] = paginas_leidas[-6:]
             if not pagina_nombra_vehiculo(texto + ' ' + str(r.get('title') or ''), vehiculo):
                 continue
             dato = extraer_requerimiento_fluido(html) if fluido else extraer_referencia_repuesto(html)
@@ -326,3 +345,213 @@ def _aplicar_requerimiento(rep: dict, req: dict, fluido: bool) -> None:
             ).strip()
     elif estado == 'con_fuente' and req.get('referencias'):
         rep['referencia_requerida'] = list(req['referencias'])
+
+
+
+_STOP_PIEZA = {'de', 'del', 'la', 'el', 'los', 'las', 'para', 'y', 'con', 'un', 'una'}
+
+
+def _n_ficha(t: Any) -> str:
+    s = re.sub(r'(\d),(\d)', r'\1.\2', str(t or ''))
+    return _norm(s)
+
+
+def _clave_veh(vehiculo: dict) -> str:
+    return '|'.join(_norm(vehiculo.get(k)) for k in ('marca', 'modelo', 'anio', 'motor', 'cilindraje'))
+
+
+def _contiene(t: str, palabra: str) -> bool:
+    return bool(palabra) and re.search(r'(?<![a-z0-9])' + re.escape(palabra) + r'(?![a-z0-9])', t) is not None
+
+
+def cita_vehiculo(texto: str, vehiculo: dict) -> bool:
+    """Un mismo fragmento nombra marca, modelo y un motor o año compatible."""
+    t = _n_ficha(texto)
+    marca = _n_ficha(vehiculo.get('marca'))
+    modelo = _tokens_modelo(str(vehiculo.get('modelo') or ''))
+    if not marca or not modelo:
+        return False
+    if not _contiene(t, marca) or not _contiene(t, modelo[0]):
+        return False
+    if re.search(r'\b(no compatible|no sirve|no aplica|no es compatible|incompatible|excepto|excluye|no apto)\b', t):
+        return False
+
+    motor = _n_ficha(str(vehiculo.get('motor') or '') + ' ' + str(vehiculo.get('cilindraje') or ''))
+    cils = set(re.findall(r'(?<![\d.])(\d\.\d)(?!\d)', motor))
+    cils_txt = set(re.findall(r'(?<![\d.])(\d\.\d)(?!\d)', t))
+    motor_ok = bool(cils & cils_txt)
+    if cils and cils_txt and not motor_ok:
+        return False
+    # Código de motor escrito con letras (p. ej. T-Jet), si la ficha lo nombra.
+    if not motor_ok:
+        palabras = [
+            w for w in re.findall(r'[a-z]+', motor.replace('t jet', 'tjet'))
+            if len(w) >= 3 and w not in ('motor', 'litro', 'litros', 'gasolina', 'bencina')
+        ]
+        compacto = t.replace('t jet', 'tjet').replace('t.jet', 'tjet')
+        motor_ok = any(_contiene(compacto, w) for w in palabras)
+
+    try:
+        anio = int(str(vehiculo.get('anio') or '').strip()[:4])
+    except (TypeError, ValueError):
+        anio = 0
+    anio_ok = False
+    if anio:
+        rangos = re.findall(r'\b((?:19|20)\d{2})\s*(?:-|–|—|/|a|al|hasta)\s*((?:19|20)\d{2})\b', re.sub(r'\s+', ' ', str(texto or '')).lower())
+        anios = [int(x) for x in re.findall(r'\b(?:19|20)\d{2}\b', t)]
+        if rangos:
+            anio_ok = any(int(a) <= anio <= int(b) for a, b in rangos)
+            # Además puede haber años sueltos fuera de los rangos.
+            if not anio_ok:
+                en_rango = {int(x) for par in rangos for x in par}
+                anio_ok = anio in anios and anio not in en_rango
+        elif anios:
+            anio_ok = anio in anios
+            if not anio_ok:
+                desde = re.search(r'\b((?:19|20)\d{2})\s*(?:en adelante|\+|-\s*actual)', str(texto or '').lower())
+                if desde:
+                    anio_ok = anio >= int(desde.group(1))
+        if (rangos or anios) and not anio_ok:
+            return False
+    return motor_ok or anio_ok
+
+
+def _fragmentos_html(html: str) -> list[str]:
+    t = re.sub(r'(?is)<(script|style|nav|header|footer|aside)[^>]*>.*?</\1>', '\n', html or '')
+    t = re.sub(r'(?i)<br\s*/?>|</?(?:p|div|li|tr|td|th|h[1-6]|title|section|article|table|ul|ol)[^>]*>', '\n', t)
+    import html as _html
+    t = _html.unescape(re.sub(r'<[^>]+>', ' ', t))
+    out: list[str] = []
+    for linea in t.splitlines():
+        for frag in re.split(r'(?<=[a-zA-Z0-9)])[.;](?:\s|$)|;', linea):
+            frag = re.sub(r'\s+', ' ', frag).strip()
+            if frag:
+                out.append(frag)
+    return out
+
+
+def _productos_jsonld(html: str) -> list[dict]:
+    from .busqueda_web_repuestos import _iter_jsonld
+
+    out: list[dict] = []
+
+    def visitar(n: Any) -> None:
+        if isinstance(n, list):
+            for x in n:
+                visitar(x)
+        elif isinstance(n, dict):
+            tipo = n.get('@type') or ''
+            tipos = tipo if isinstance(tipo, list) else [tipo]
+            if any('Product' in str(x) for x in tipos):
+                out.append(n)
+            if '@graph' in n:
+                visitar(n['@graph'])
+
+    for d in _iter_jsonld(html or ''):
+        visitar(d)
+    return out
+
+
+def _tokens_pieza(rep: dict) -> list[str]:
+    return [w for w in _n_ficha(rep.get('nombre')).split() if w not in _STOP_PIEZA and len(w) > 1]
+
+
+def _nombra_pieza(texto: str, rep: dict) -> bool:
+    tokens = _tokens_pieza(rep)
+    t = _n_ficha(texto)
+    if not tokens:
+        return False
+    # Sinónimos habituales entre la línea y la ficha.
+    return all(_contiene(t, w) or _contiene(t, w + 's') for w in tokens)
+
+
+def evidencia_ficha_producto(rep: dict, html: str, vehiculo: dict) -> dict[str, Any] | None:
+    """Evidencia de la ficha verificada ya leída. Una ficha genérica no basta."""
+    if not html or not vehiculo:
+        return None
+    fragmentos: list[str] = []
+    titulo_producto: list[str] = []
+    for p in _productos_jsonld(html):
+        nombre = str(p.get('name') or '')
+        if nombre:
+            titulo_producto.append(nombre)
+            fragmentos.append(_texto_plano(nombre))
+        desc = str(p.get('description') or '')
+        if desc:
+            fragmentos.extend(_fragmentos_html(desc))
+    for m in re.finditer(r'(?is)<(title|h1)[^>]*>(.*?)</\1>', html):
+        txt = _texto_plano(m.group(2)).strip()
+        if txt:
+            titulo_producto.append(txt)
+            fragmentos.append(txt)
+    fragmentos.extend(_fragmentos_html(html))
+
+    identidad = ' '.join(titulo_producto)
+    if identidad and not _nombra_pieza(identidad, rep):
+        # La ficha debe ser de la misma pieza (un filtro de aire no es uno de aceite).
+        tokens = _tokens_pieza(rep)
+        if tokens and 'filtro' in tokens:
+            return None
+
+    for frag in fragmentos:
+        if cita_vehiculo(frag, vehiculo):
+            return {
+                'estado': 'con_fuente',
+                'origen': 'ficha_producto',
+                'vehiculo': _clave_veh(vehiculo),
+                'fecha': ahora_iso(),
+                'fuentes': [{
+                    'url': str(rep.get('url_producto') or ''),
+                    'fecha': ahora_iso(),
+                    'cita': frag[:300],
+                }],
+            }
+    return None
+
+
+def evidencia_desde_paginas(rep: dict, vehiculo: dict, metadata: dict) -> dict[str, Any] | None:
+    """Referencia de la pieza en páginas de requerimientos ya leídas."""
+    clave = _clave_veh(vehiculo)
+    tokens = _tokens_pieza(rep)
+    if not tokens:
+        return None
+    fuentes = []
+    for pag in metadata.get('requerimientos_paginas') or []:
+        if not isinstance(pag, dict) or pag.get('vehiculo') != clave or not pag.get('nombra_vehiculo'):
+            continue
+        refs: list[str] = []
+        citas: list[str] = []
+        for linea in pag.get('fragmentos') or []:
+            if not _nombra_pieza(linea, rep):
+                continue
+            encontrados = list(extraer_referencia_repuesto(linea)['referencias'])
+            if not encontrados:
+                # Código sin etiqueta, justo después del nombre de la pieza.
+                n = _n_ficha(linea)
+                partes = [re.escape(w) for w in _norm(rep.get('nombre')).split()]
+                patron = r'\b' + r'[\s.]+'.join(partes) + r'\b\s*(?:es|:|-|=)?\s*([A-Z0-9][A-Z0-9./-]{3,20})\b'
+                import unicodedata
+                plano = unicodedata.normalize('NFKD', str(linea))
+                plano = ''.join(c for c in plano if not unicodedata.combining(c))
+                m = re.search(patron, plano, re.I)
+                if m:
+                    code = m.group(1).upper().strip('.-/')
+                    if any(ch.isdigit() for ch in code) and not re.fullmatch(r'(?:19|20)\d{2}|\d\.\d.*|\d+(?:L|LT|MM)', code):
+                        encontrados.append(code)
+            for r in encontrados:
+                if r not in refs:
+                    refs.append(r)
+            if encontrados:
+                citas.append(str(linea)[:300])
+        if refs:
+            fuentes.append({
+                'url': pag.get('url'),
+                'fecha': pag.get('fecha') or ahora_iso(),
+                'referencias': refs[:5],
+                'cita': citas[0] if citas else '',
+            })
+    if not fuentes:
+        return None
+    req = _consolidar(fuentes, False, clave)
+    req['origen'] = 'pagina_requerimientos'
+    return req

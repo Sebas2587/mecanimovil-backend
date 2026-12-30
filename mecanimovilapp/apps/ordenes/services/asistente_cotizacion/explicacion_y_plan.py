@@ -554,7 +554,8 @@ def construir_explicacion_cotizacion(cotizacion) -> dict[str, Any]:
         precio = int(rep.get('precio_unitario_clp') or 0)
         fuente = str(rep.get('fuente_marketplace') or rep.get('fuente_repuesto') or '').strip().lower()
         certeza = str(rep.get('certeza') or '').strip().lower()
-        tienda = str(
+        from mecanimovilapp.apps.ordenes.services.transparencia_linea import tienda_de_ficha
+        tienda = tienda_de_ficha(rep) or str(
             rep.get('casa_repuesto_nombre')
             or rep.get('proveedor_nombre')
             or rep.get('tienda_ml')

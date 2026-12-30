@@ -490,9 +490,19 @@ class CotizacionCanalSerializer(serializers.ModelSerializer):
                 for rep in (instance.repuestos or [])
                 if isinstance(rep, dict) and rep.get('id')
             }
+            from mecanimovilapp.apps.ordenes.services.transparencia_linea import comentario_interno
             for rep in nuevos:
                 if not isinstance(rep, dict):
                     continue
+                anterior = previos.get(str(rep.get('id') or ''))
+                if anterior and anterior.get('precio_tienda_verificado') is True:
+                    for campo in ('comentario', 'motivo_seleccion', 'motivo_tienda'):
+                        guardado = str(anterior.get(campo) or '')
+                        if guardado and campo in rep and not str(rep.get(campo) or '').strip() and comentario_interno(guardado, anterior):
+                            rep[campo] = anterior[campo]
+                    for campo in ('tienda_ficha', 'tienda_ficha_url'):
+                        if campo in anterior and campo not in rep:
+                            rep[campo] = anterior[campo]
                 if rep.get('costo_unitario_clp'):
                     continue
                 previo = previos.get(str(rep.get('id') or ''))
@@ -530,10 +540,12 @@ class CotizacionCanalSerializer(serializers.ModelSerializer):
 
         nota_kw = contexto_nota_cotizacion(instance)
         saneados = []
-        for rep in data.get('repuestos') or []:
+        originales = list(getattr(instance, 'repuestos', None) or [])
+        for indice, rep in enumerate(data.get('repuestos') or []):
             if not isinstance(rep, dict):
                 saneados.append(rep)
                 continue
+            original = originales[indice] if indice < len(originales) and isinstance(originales[indice], dict) else dict(rep)
             costo_guardado = _costo_guardado_linea(rep)
             rep = sanear_notas_linea(rep, **nota_kw)
             rep.update(validar_repuesto(rep, **{
@@ -544,6 +556,8 @@ class CotizacionCanalSerializer(serializers.ModelSerializer):
                 'cilindraje': nota_kw.get('cilindraje') or '',
             }))
             _restaurar_costo_taller(rep, costo_guardado)
+            from mecanimovilapp.apps.ordenes.services.transparencia_linea import vista_taller
+            rep = vista_taller(rep, original)
             if rep.get('origen') not in ('pedido', 'sugerencia'):
                 rep['origen'] = 'pedido'
                 rep['estado_sugerencia'] = rep.get('estado_sugerencia') or 'aceptada'

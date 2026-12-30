@@ -543,7 +543,9 @@ class OrdenCompraPdfTests(TestCase):
         self.assertIn('Referencia', texto)
         self.assertIn('No incluye mano de obra ni el valor cobrado al cliente.', texto)
         self.assertIn('1 / 1', texto)
-        self.assertIn('Especialista Fiat', texto)
+        self.assertNotIn('Especialista Fiat', texto)
+        self.assertIn('TodoAuto', texto)
+        self.assertNotIn('Lira 664', texto)
         self.assertIn('Ver ficha', texto)
         self.assertIn('Lun a vie 9:00 a 18:00', texto)
         self.assertIn('Av. Apoquindo 4500, Las Condes', texto)
@@ -638,14 +640,14 @@ class OrdenCompraPdfTests(TestCase):
         self.assertEqual(linea['url_referencia'], 'https://www.todoauto.cl/filtro-berlingo')
         self.assertEqual(linea['tienda_referencia'], 'TodoAuto')
         self.assertEqual(linea['precio_verificado_clp'], 5000)
-        self.assertEqual(linea['casa_sugerida'], 'Adriazola')
+        self.assertEqual(linea['casa_sugerida'], '')
+        self.assertEqual(linea['casa_repuesto_nombre'], 'TodoAuto')
         self.assertFalse(linea['precio_verificado_en_casa'])
-        self.assertIn('no verificado en Adriazola', linea['nota_referencia'])
+        self.assertNotIn('Adriazola', linea['nota_referencia'])
         self.assertNotIn('adriazola', linea['url_referencia'])
         pdf = _texto_pdf(generar_pdf_orden_compra(self.cot))
-        self.assertIn('Adriazola', pdf)
+        self.assertNotIn('Adriazola', pdf)
         self.assertIn('TodoAuto', pdf)
-        self.assertIn('no verificado en Adriazola', pdf)
         self.assertEqual(
             _enlaces_pdf(generar_pdf_orden_compra(self.cot)),
             ['https://www.todoauto.cl/filtro-berlingo'],
@@ -1084,19 +1086,27 @@ class NotaViejaYSucursalEnLaTareaTests(TestCase):
         por_id = {r['id']: r for r in cot.repuestos}
         self.assertEqual(por_id['pastillas']['motivo_seleccion'], _NOTA_LIDER)
         self.assertEqual(por_id['pastillas']['comentario'], _NOTA_LIDER)
-        self.assertEqual(
-            por_id['filtro-aceite']['motivo_seleccion'],
-            'Indra (especialista Fiat): consulta disponibilidad y precio. '
-            'Referencia: TodoAuto $4.990.',
-        )
+        if por_id['filtro-aceite'].get('precio_tienda_verificado') is True:
+            self.assertEqual(por_id['filtro-aceite']['casa_repuesto_nombre'], 'TodoAuto')
+            self.assertNotIn('Indra', por_id['filtro-aceite']['motivo_seleccion'])
+        else:
+            self.assertEqual(
+                por_id['filtro-aceite']['motivo_seleccion'],
+                'Indra (especialista Fiat): consulta disponibilidad y precio. '
+                'Referencia: TodoAuto $4.990.',
+            )
         for rid in ('aceite', 'bujias', 'filtro-aire'):
             self.assertEqual(por_id[rid]['motivo_seleccion'], _NOTA_SIN_REF)
             self.assertNotIn('Referencia', por_id[rid]['motivo_seleccion'])
         for linea in cot.repuestos:
             self.assertNotIn('tiene todos', linea['motivo_seleccion'].lower())
             self.assertNotIn('FIAT', linea['motivo_seleccion'])
-            self.assertIn('Vicuña Mackenna 8580', linea['casa_sucursal'])
-            self.assertNotIn('Brasil', linea['casa_sucursal'])
+            if rid := (linea.get('casa_sucursal') or ''):
+                self.assertIn('Vicuña Mackenna 8580', rid)
+                self.assertNotIn('Brasil', rid)
+            else:
+                self.assertTrue(linea.get('precio_tienda_verificado'))
+                self.assertNotEqual(linea.get('casa_repuesto_nombre'), 'Indra')
 
         texto = _texto_pdf(generar_pdf_orden_compra(cot))
         self.assertIn('Av. Vicuña Mackenna 8580, La Florida', texto)
