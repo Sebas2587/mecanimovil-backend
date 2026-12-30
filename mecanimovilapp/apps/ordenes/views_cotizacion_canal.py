@@ -420,6 +420,54 @@ class CotizacionCanalViewSet(viewsets.ModelViewSet):
             'cotizacion': CotizacionCanalSerializer(cotizacion).data,
         }, status=status.HTTP_201_CREATED)
 
+    @action(detail=False, methods=['post'], url_path='interpretar-pedido')
+    def interpretar_pedido(self, request):
+        """Interpreta el pedido de servicio y muestra qué se va a cotizar antes de buscar precios."""
+        self._taller_contexto()
+        from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.explicacion_y_plan import (
+            interpretar_pedido_previo,
+        )
+
+        servicio = str(request.data.get('servicio_nombre') or '').strip()
+        descripcion = str(request.data.get('descripcion_problema') or '').strip()
+        if not servicio and not descripcion:
+            raise ValidationError({'servicio_nombre': 'Describe el servicio que necesitas cotizar.'})
+        vehiculo = request.data.get('vehiculo') if isinstance(request.data.get('vehiculo'), dict) else {}
+        plan = interpretar_pedido_previo(
+            servicio_nombre=servicio,
+            descripcion_problema=descripcion,
+            vehiculo=vehiculo,
+        )
+        return Response(plan)
+
+    @action(detail=False, methods=['post'], url_path='transcribir-audio')
+    def transcribir_audio(self, request):
+        """Transcribe audio dictado por el taller usando el modelo multimodal ya configurado."""
+        self._taller_contexto()
+        import base64
+        from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.explicacion_y_plan import (
+            transcribir_audio_cotizacion,
+        )
+
+        audio_bytes = b''
+        mime_type = str(request.data.get('mime_type') or 'audio/webm')
+        archivo = request.FILES.get('audio')
+        if archivo is not None:
+            audio_bytes = archivo.read()
+            if getattr(archivo, 'content_type', None):
+                mime_type = archivo.content_type
+        elif request.data.get('audio_base64'):
+            try:
+                audio_bytes = base64.b64decode(str(request.data.get('audio_base64')))
+            except Exception as exc:
+                raise ValidationError({'audio_base64': 'Audio inválido.'}) from exc
+        if not audio_bytes:
+            raise ValidationError({'audio': 'Adjunta una grabación de voz.'})
+
+        resultado = transcribir_audio_cotizacion(audio_bytes, mime_type=mime_type)
+        code = status.HTTP_200_OK if resultado.get('disponible') else status.HTTP_503_SERVICE_UNAVAILABLE
+        return Response(resultado, status=code)
+
     @action(detail=False, methods=['post'], url_path='crear-borrador')
     def crear_borrador(self, request):
         """Borrador vacío sin IA ni cuota: el taller carga precios a mano."""
@@ -941,6 +989,19 @@ class CotizacionCanalViewSet(viewsets.ModelViewSet):
             cotizacion = asegurar_cotizacion_editable_para_items(cotizacion)
         except ValueError as exc:
             raise ValidationError({'estado': str(exc)}) from exc
+        if 'conversation_id' in request.data:
+            conv_raw = request.data.get('conversation_id')
+            if conv_raw in (None, ''):
+                cotizacion.conversation = None
+                cotizacion.es_libre = True
+            else:
+                try:
+                    conv_id = int(conv_raw)
+                except (TypeError, ValueError) as exc:
+                    raise ValidationError({'conversation_id': 'Conversación inválida.'}) from exc
+                conv = self._get_conversation(conv_id)
+                cotizacion.conversation = conv
+                cotizacion.es_libre = False
         aplicar_edicion_cotizacion(cotizacion, request.data)
         marcar_emision_pendiente(cotizacion)
         cotizacion.save()
@@ -1031,6 +1092,14 @@ class CotizacionCanalViewSet(viewsets.ModelViewSet):
             })
         if not cotizacion.servicio_nombre.strip():
             raise ValidationError({'servicio_nombre': 'Indica el nombre del servicio.'})
+        if cotizacion.conversation_id is None and not (cotizacion.cliente_nombre or '').strip():
+            raise ValidationError({
+                'cliente_nombre': 'Indica el nombre del cliente o elige un contacto antes de enviar.',
+            })
+        if cotizacion.modalidad == 'domicilio' and not (cotizacion.direccion_servicio or '').strip():
+            raise ValidationError({
+                'direccion_servicio': 'Indica la dirección para servicio a domicilio antes de enviar.',
+            })
         from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.mano_obra_lineas import (
             validar_nombres_mano_obra_para_enviar,
         )

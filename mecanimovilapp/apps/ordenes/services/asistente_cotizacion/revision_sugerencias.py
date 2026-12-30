@@ -109,7 +109,15 @@ def aplicar_pedido_y_sugerencias(
                 estado=ESTADO_ACEPTADA,
                 identidad=str(item.get('identidad') or ''),
             ))
+        from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.explicacion_y_plan import (
+            deduplicar_mano_obra_lineas,
+            deduplicar_repuestos,
+        )
+
+        reps = deduplicar_repuestos(reps)
         data['repuestos'] = reps
+        if data.get('servicios_lineas'):
+            data['servicios_lineas'] = deduplicar_mano_obra_lineas(data['servicios_lineas'])
         sueltas = _dudas_pieza_suelta(reps) + dudas_sueltas
         if sueltas:
             data['dudas'] = sueltas
@@ -122,9 +130,14 @@ def aplicar_pedido_y_sugerencias(
             continue
         reps.append(_linea(nombre, origen=ORIGEN_PEDIDO, motivo='', estado=ESTADO_ACEPTADA))
     reps = _aplicar_composicion_kit(reps, pedidos, quitar_no_pedidos=True)
-    reps = _sellar_lineas(reps, vehiculo or data.get('vehiculo'))
+    from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.explicacion_y_plan import (
+        deduplicar_mano_obra_lineas,
+        deduplicar_repuestos,
+    )
+
+    reps = deduplicar_repuestos(_sellar_lineas(reps, vehiculo or data.get('vehiculo')))
     data['repuestos'] = reps
-    data['servicios_lineas'] = _faenas(data, pedido, pedidos)
+    data['servicios_lineas'] = deduplicar_mano_obra_lineas(_faenas(data, pedido, pedidos))
     data['mano_obra_clp'] = sum(
         int(lin.get('monto_clp') or 0)
         for lin in data['servicios_lineas']
@@ -187,6 +200,11 @@ def proponer_complementos(
                 estado=ESTADO_ACEPTADA,
                 identidad=str(item.get('identidad') or ''),
             ))
+        from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.explicacion_y_plan import (
+            deduplicar_repuestos,
+        )
+
+        reps = deduplicar_repuestos(reps)
         return reps, _dudas_pieza_suelta(reps) + dudas_sueltas
     pedidos = _piezas_pedidas(pedido)
     bloqueadas = {_norm(n) for n in (descartadas or [])}
@@ -204,7 +222,11 @@ def proponer_complementos(
         if not (isinstance(rep, dict) and es_sistema(str(rep.get('nombre') or '')))
     ]
     reps = _aplicar_composicion_kit(reps, pedidos, bloqueadas=bloqueadas)
-    reps = _sellar_lineas(reps, vehiculo)
+    from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.explicacion_y_plan import (
+        deduplicar_repuestos,
+    )
+
+    reps = deduplicar_repuestos(_sellar_lineas(reps, vehiculo))
     from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.comprension_pedido import (
         separar_precios_copiados,
     )

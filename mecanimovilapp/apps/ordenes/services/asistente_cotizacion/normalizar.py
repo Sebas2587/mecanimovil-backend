@@ -424,6 +424,13 @@ def normalizar_cotizacion_ia(data: dict[str, Any], ctx: dict[str, Any]) -> dict[
         aplicar_cantidad_aceite_motor,
     )
 
+    from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.explicacion_y_plan import (
+        deduplicar_mano_obra_lineas,
+        deduplicar_repuestos,
+    )
+
+    repuestos = deduplicar_repuestos(repuestos)
+    servicios_lineas = deduplicar_mano_obra_lineas(servicios_lineas)
     for rep in repuestos:
         aplicar_cantidad_aceite_motor(
             rep,
