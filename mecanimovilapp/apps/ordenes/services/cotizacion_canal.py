@@ -661,11 +661,16 @@ def aplicar_edicion_cotizacion(cotizacion: CotizacionCanal, data: dict) -> Cotiz
         if cotizacion.modalidad != modalidad_previa:
             meta_mod = dict(cotizacion.metadata or {})
             recargo_aplicado = int(meta_mod.get('recargo_domicilio_aplicado_clp') or 0)
-            recargo_taller = int(
-                getattr(cotizacion.taller, 'recargo_domicilio_clp', 0)
-                or meta_mod.get('recargo_domicilio_base_clp')
-                or 0
-            )
+            # El recargo vive en la configuración del agente del taller (misma fuente
+            # que usa la generación). Si ya hubo un recargo guardado, se reutiliza.
+            recargo_taller = int(meta_mod.get('recargo_domicilio_base_clp') or 0)
+            if recargo_taller <= 0:
+                recargo_taller = int(getattr(cotizacion.taller, 'recargo_domicilio_clp', 0) or 0)
+            if recargo_taller <= 0 and cotizacion.modalidad == 'domicilio':
+                from mecanimovilapp.apps.agente_ia.services.cotizacion_borrador import (
+                    _recargo_domicilio_taller,
+                )
+                recargo_taller = int(_recargo_domicilio_taller(cotizacion.taller) or 0)
             if cotizacion.modalidad == 'domicilio' and recargo_taller > 0 and recargo_aplicado == 0:
                 cotizacion.mano_obra_clp = int(cotizacion.mano_obra_clp or 0) + recargo_taller
                 meta_mod['recargo_domicilio_aplicado_clp'] = recargo_taller

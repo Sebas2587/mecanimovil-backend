@@ -118,6 +118,56 @@ def clave_canonica_mano_obra(linea: dict[str, Any]) -> str:
     return ' '.join(sorted(set(tokens)))
 
 
+# Palabras de empaque/presentación: no cambian qué pieza es ("kit de embrague" = "embrague").
+# No incluye nombres de piezas (bomba, cilindro, disco, rodamiento...), que sí distinguen.
+_TOKENS_EMPAQUE = frozenset({'kit', 'juego', 'set', 'pack'})
+_EJES = frozenset({'delantero', 'trasero'})
+_LADOS = frozenset({'izquierdo', 'derecho'})
+
+
+def _tokens_repuesto(rep: dict[str, Any]) -> frozenset[str]:
+    clave = clave_canonica_repuesto(rep)
+    return frozenset(t for t in clave.split() if t)
+
+
+def _es_especificacion(tok: str) -> bool:
+    """Token con dígitos: viscosidad (5w30), medida, voltaje, etc."""
+    return any(ch.isdigit() for ch in tok)
+
+
+def _partes_clave(tokens: frozenset[str]) -> dict[str, frozenset[str]]:
+    return {
+        'base': frozenset(
+            t for t in tokens
+            if t not in _TOKENS_EMPAQUE and t not in _EJES and t not in _LADOS and not _es_especificacion(t)
+        ),
+        'specs': frozenset(t for t in tokens if _es_especificacion(t)),
+        'ejes': frozenset(t for t in tokens if t in _EJES),
+        'lados': frozenset(t for t in tokens if t in _LADOS),
+    }
+
+
+def _compatibles(a: frozenset[str], b: frozenset[str]) -> bool:
+    """Misma pieza con distinto nivel de detalle, sin contradicciones.
+
+    Compatible solo si la pieza base coincide y ninguna especificación, eje o
+    lado se contradice (uno puede no indicarlo). Ejes opuestos o viscosidades
+    distintas nunca se fusionan.
+    """
+    pa, pb = _partes_clave(a), _partes_clave(b)
+    if not pa['base'] or pa['base'] != pb['base']:
+        return False
+    for campo in ('specs', 'ejes', 'lados'):
+        if pa[campo] and pb[campo] and pa[campo] != pb[campo]:
+            return False
+    return True
+
+
+def _detalle(tokens: frozenset[str]) -> int:
+    p = _partes_clave(tokens)
+    return len(p['specs']) + len(p['ejes']) + len(p['lados'])
+
+
 def _puntaje_calidad_repuesto(rep: dict[str, Any]) -> tuple[int, int, int, int, int]:
     precio = int(rep.get('precio_unitario_clp') or 0)
     tiene_precio = 1 if precio > 0 else 0
@@ -157,7 +207,16 @@ def _combinar_repuestos_duplicados(a: dict[str, Any], b: dict[str, Any]) -> dict
 
 
 def deduplicar_repuestos(repuestos: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
-    """Elimina repuestos duplicados de raíz y marca claramente los ítems sin precio."""
+    """Elimina repuestos duplicados de raíz y marca claramente los ítems sin precio.
+
+    1) Fusiona claves canónicas idénticas.
+    2) Fusiona una línea menos detallada con otra más detallada de la misma pieza
+       (sin eje vs con eje, sin viscosidad vs con viscosidad, "embrague" vs
+       "kit de embrague") solo si la línea detallada compatible es única. Si hay
+       dos detalles distintos (delantero y trasero, 5W30 y 10W40), la genérica
+       queda separada porque no se sabe a cuál corresponde.
+    La cantidad resultante es el máximo de las fusionadas: nunca se pierden unidades.
+    """
     if not repuestos:
         return []
     salida: list[dict[str, Any]] = []
@@ -179,6 +238,8 @@ def deduplicar_repuestos(repuestos: list[dict[str, Any]] | None) -> list[dict[st
                 indice_por_clave[clave] = len(salida)
             salida.append(rep)
 
+    salida = _fusionar_por_detalle(salida)
+
     for rep in salida:
         precio = int(rep.get('precio_unitario_clp') or 0)
         if precio <= 0:
@@ -189,6 +250,50 @@ def deduplicar_repuestos(repuestos: list[dict[str, Any]] | None) -> list[dict[st
                     'No se encontró precio verificado en tienda; ingrésalo manualmente.'
                 )
     return salida
+
+
+def _fusionar_por_detalle(lineas: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    tokens = [_tokens_repuesto(r) for r in lineas]
+    resultado = [dict(r) for r in lineas]
+    eliminar: set[int] = set()
+
+    grupos: dict[frozenset[str], list[int]] = {}
+    for i, t in enumerate(tokens):
+        if not t:
+            continue
+        base = _partes_clave(t)['base']
+        if not base:
+            continue
+        grupos.setdefault(base, []).append(i)
+
+    for idxs in grupos.values():
+        if len(idxs) < 2:
+            continue
+        # Primero las más detalladas: forman grupos; una genérica solo se une si
+        # calza con exactamente un grupo.
+        grupos_compat: list[list[int]] = []
+        for i in sorted(idxs, key=lambda k: -_detalle(tokens[k])):
+            calzan = [
+                g for g in grupos_compat
+                if all(_compatibles(tokens[i], tokens[j]) for j in g)
+            ]
+            if len(calzan) == 1:
+                calzan[0].append(i)
+            else:
+                grupos_compat.append([i])
+        for g in grupos_compat:
+            if len(g) < 2:
+                continue
+            destino = max(g, key=lambda j: (_detalle(tokens[j]), _puntaje_calidad_repuesto(resultado[j])))
+            nombre_detallado = lineas[max(g, key=lambda j: _detalle(tokens[j]))].get('nombre')
+            for i in g:
+                if i == destino:
+                    continue
+                resultado[destino] = _combinar_repuestos_duplicados(resultado[destino], resultado[i])
+                eliminar.add(i)
+            if nombre_detallado:
+                resultado[destino]['nombre'] = nombre_detallado
+    return [r for k, r in enumerate(resultado) if k not in eliminar]
 
 
 def deduplicar_mano_obra_lineas(lineas: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
@@ -401,7 +506,11 @@ def construir_explicacion_cotizacion(cotizacion) -> dict[str, Any]:
             )
         if sin_precio > 0:
             frases_resumen.append(
-                f'{sin_precio} repuesto(s) no tuvieron precio verificable en tienda y quedan listos para ingresar a mano (nunca se inventan precios).',
+                (
+                    f'1 repuesto no tuvo precio verificable en tienda y queda listo para ingresar a mano (nunca se inventan precios).'
+                    if sin_precio == 1
+                    else f'{sin_precio} repuestos no tuvieron precio verificable en tienda y quedan listos para ingresar a mano (nunca se inventan precios).'
+                ),
             )
     else:
         frases_resumen.append(f'Cotización armada para «{serv}» solo con mano de obra.')

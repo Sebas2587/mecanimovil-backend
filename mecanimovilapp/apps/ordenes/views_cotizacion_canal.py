@@ -11,6 +11,7 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
+from rest_framework.throttling import UserRateThrottle
 
 
 class CotizacionCanalPagination(PageNumberPagination):
@@ -46,6 +47,11 @@ from mecanimovilapp.apps.ordenes.services.cotizacion_publica import (
 from mecanimovilapp.apps.ordenes.services.plantilla_vehiculo import filtrar_plantillas_por_vehiculo
 from mecanimovilapp.apps.usuarios.services.taller_contexto import resolver_contexto_taller
 from mecanimovilapp.apps.vehiculos.cilindraje_texto import cilindraje_efectivo
+
+
+class TranscripcionCotizacionThrottle(UserRateThrottle):
+    """Límite de dictados por usuario del taller (evita abuso del modelo multimodal)."""
+    scope = 'transcripcion_cotizacion'
 
 
 class CotizacionCanalViewSet(viewsets.ModelViewSet):
@@ -440,27 +446,47 @@ class CotizacionCanalViewSet(viewsets.ModelViewSet):
         )
         return Response(plan)
 
-    @action(detail=False, methods=['post'], url_path='transcribir-audio')
+    @action(
+        detail=False,
+        methods=['post'],
+        url_path='transcribir-audio',
+        throttle_classes=[TranscripcionCotizacionThrottle],
+    )
     def transcribir_audio(self, request):
-        """Transcribe audio dictado por el taller usando el modelo multimodal ya configurado."""
+        """Transcribe audio dictado por el taller usando el modelo multimodal ya configurado.
+
+        Requiere sesión de taller, limita tamaño (5 MB) y frecuencia, y no guarda el audio:
+        se procesa en memoria y se descarta al terminar la petición.
+        """
         self._taller_contexto()
         import base64
         from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.explicacion_y_plan import (
+            MAX_AUDIO_BYTES,
             transcribir_audio_cotizacion,
         )
 
+        error_tamano = ValidationError({'audio': 'El audio supera el máximo permitido (5 MB).'})
         audio_bytes = b''
         mime_type = str(request.data.get('mime_type') or 'audio/webm')
         archivo = request.FILES.get('audio')
         if archivo is not None:
-            audio_bytes = archivo.read()
+            if (getattr(archivo, 'size', 0) or 0) > MAX_AUDIO_BYTES:
+                raise error_tamano
+            audio_bytes = archivo.read(MAX_AUDIO_BYTES + 1)
+            if len(audio_bytes) > MAX_AUDIO_BYTES:
+                raise error_tamano
             if getattr(archivo, 'content_type', None):
                 mime_type = archivo.content_type
         elif request.data.get('audio_base64'):
+            crudo = str(request.data.get('audio_base64'))
+            if len(crudo) > (MAX_AUDIO_BYTES * 4) // 3 + 8:
+                raise error_tamano
             try:
-                audio_bytes = base64.b64decode(str(request.data.get('audio_base64')))
+                audio_bytes = base64.b64decode(crudo)
             except Exception as exc:
                 raise ValidationError({'audio_base64': 'Audio inválido.'}) from exc
+            if len(audio_bytes) > MAX_AUDIO_BYTES:
+                raise error_tamano
         if not audio_bytes:
             raise ValidationError({'audio': 'Adjunta una grabación de voz.'})
 
