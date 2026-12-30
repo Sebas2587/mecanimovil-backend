@@ -40,6 +40,8 @@ OTP_MAX_ATTEMPTS = getattr(settings, 'OTP_MAX_ATTEMPTS', 5)
 OTP_RATE_WINDOW_SECONDS = getattr(settings, 'OTP_RATE_WINDOW_SECONDS', 900)
 OTP_EMAIL_MAX_PER_WINDOW = getattr(settings, 'OTP_EMAIL_MAX_PER_WINDOW', 5)
 OTP_IP_MAX_PER_WINDOW = getattr(settings, 'OTP_IP_MAX_PER_WINDOW', 20)
+OTP_VERIFY_EMAIL_MAX_PER_WINDOW = 10
+OTP_VERIFY_IP_MAX_PER_WINDOW = 40
 
 RESPUESTA_SOLICITUD_GENERICA = (
     'Si el correo corresponde a una cuenta activa, enviaremos un código de 6 dígitos.'
@@ -50,13 +52,33 @@ def normalizar_email(email: str) -> str:
     return (email or '').strip().lower()
 
 
+def _ip_valida(valor: str) -> bool:
+    import ipaddress
+    try:
+        ipaddress.ip_address(valor)
+        return True
+    except ValueError:
+        return False
+
+
 def obtener_ip_cliente(request) -> str:
+    """
+    IP del cliente para límites de tasa.
+
+    X-Forwarded-For puede traer valores escritos por el propio cliente al inicio de la
+    lista. El proxy de confianza (Render) agrega al final la IP real de quien se conecta,
+    por eso se usa el último valor y nunca el primero. Si no es una IP válida se usa
+    REMOTE_ADDR.
+    """
     if request is None:
         return ''
     xff = request.META.get('HTTP_X_FORWARDED_FOR')
     if xff:
-        return xff.split(',')[0].strip()
-    return (request.META.get('REMOTE_ADDR') or '').strip()
+        partes = [p.strip() for p in xff.split(',') if p.strip()]
+        if partes and _ip_valida(partes[-1]):
+            return partes[-1]
+    remote = (request.META.get('REMOTE_ADDR') or '').strip()
+    return remote if _ip_valida(remote) else ''
 
 
 def _hash_codigo(codigo: str, salt: str) -> str:
@@ -242,7 +264,7 @@ def construir_payload_login_proveedor(user: Usuario, perfil: dict, request=None)
         'tipo_proveedor': perfil['tipo_proveedor'],
         'rol_taller': perfil['rol_taller'],
         'taller_id': perfil['taller_id'],
-        'miembro_id': perfil['miembro_id'],
+        'miembro_id': perfil['miembro_id'] if perfil['rol_taller'] == 'mecanico' else None,
         'permisos': perfil['permisos'],
     }
 
@@ -342,6 +364,17 @@ def verificar_codigo_acceso(email_raw: str, codigo_raw: str, request=None) -> tu
     codigo = (codigo_raw or '').strip()
     if not email or not codigo or not codigo.isdigit() or len(codigo) != 6:
         return 400, {'non_field_errors': ['Ingresa un correo válido y un código de 6 dígitos.']}
+
+    # Límite de verificaciones por correo y por IP (además del límite de intentos por código).
+    ventana = getattr(settings, 'OTP_RATE_WINDOW_SECONDS', OTP_RATE_WINDOW_SECONDS)
+    ip = obtener_ip_cliente(request)
+    if ip:
+        ip_key = f'otp_ver:ip:{hashlib.sha256(ip.encode()).hexdigest()[:24]}'
+        if not _consumir_rate_limit(ip_key, OTP_VERIFY_IP_MAX_PER_WINDOW, ventana):
+            return 429, {'detail': 'Demasiados intentos desde esta dirección. Intenta más tarde.'}
+    email_key = f'otp_ver:email:{hashlib.sha256(email.encode()).hexdigest()[:24]}'
+    if not _consumir_rate_limit(email_key, OTP_VERIFY_EMAIL_MAX_PER_WINDOW, ventana):
+        return 429, {'detail': 'Demasiados intentos para este correo. Intenta más tarde.'}
 
     ahora = timezone.now()
     error_generico = {'non_field_errors': ['Código inválido o expirado. Solicita uno nuevo.']}

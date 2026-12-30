@@ -71,7 +71,14 @@ class CotizacionCanalViewSet(viewsets.ModelViewSet):
         return conversation
 
     def get_queryset(self):
-        taller, _rol = self._taller_contexto()
+        try:
+            taller, _rol = self._taller_contexto()
+        except PermissionDenied:
+            # Igual que antes: en detalle y acciones sobre un objeto el queryset vacío da 404.
+            # En la lista se mantiene el 403 explícito.
+            if getattr(self, 'action', None) == 'list':
+                raise
+            return CotizacionCanal.objects.none()
         qs = CotizacionCanal.objects.filter(taller=taller).select_related(
             'taller',
             'conversation',
@@ -1272,7 +1279,12 @@ class CotizacionCanalPlantillaViewSet(viewsets.ModelViewSet):
         return taller
 
     def get_queryset(self):
-        taller = self._taller()
+        try:
+            taller = self._taller()
+        except PermissionDenied:
+            if getattr(self, 'action', None) == 'list':
+                raise
+            return CotizacionCanalPlantilla.objects.none()
         return CotizacionCanalPlantilla.objects.filter(taller=taller)
 
     def list(self, request, *args, **kwargs):

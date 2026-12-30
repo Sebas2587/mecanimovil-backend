@@ -309,6 +309,18 @@ def aceptar_invitacion(
             raise ValidationError({'rol': 'El taller ya tiene un supervisor asignado.'})
 
         usuario = Usuario.objects.filter(email__iexact=inv.email).order_by('id').first()
+        if usuario is not None:
+            # Vincular una cuenta existente exige que quien acepta haya iniciado sesión
+            # con esa misma cuenta. Tener el enlace no basta para obtener su sesión.
+            actor = getattr(request, 'user', None) if request is not None else None
+            if actor is None or not getattr(actor, 'is_authenticated', False):
+                raise PermissionDenied(
+                    'Este correo ya tiene una cuenta. Inicia sesión con ella y vuelve a abrir la invitación para aceptarla.'
+                )
+            if actor.pk != usuario.pk or normalizar_email(actor.email) != normalizar_email(inv.email):
+                raise PermissionDenied(
+                    'Esta invitación es para otro correo. Inicia sesión con la cuenta de ese correo para aceptarla.'
+                )
         nombre_final = (nombre or '').strip() or inv.nombre or inv.email.split('@')[0]
 
         if usuario is not None:

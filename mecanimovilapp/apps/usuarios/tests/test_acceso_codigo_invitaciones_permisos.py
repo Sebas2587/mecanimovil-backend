@@ -91,7 +91,7 @@ class AccesoCodigoEmailTests(APITestCase):
         self.api = APIClient()
 
     def test_flujo_completo_codigo_hash_y_un_solo_uso(self):
-        resp = self.api.post(
+        resp = APIClient().post(
             '/api/usuarios/login-codigo/solicitar/',
             {'email': 'DUENO.OTP@example.com'},
             format='json',
@@ -105,7 +105,7 @@ class AccesoCodigoEmailTests(APITestCase):
         self.assertNotIn(codigo, reg.codigo_hash)
 
         # Verificar código correcto entrega token y user con rol_taller='mandante'
-        ver = self.api.post(
+        ver = APIClient().post(
             '/api/usuarios/login-codigo/verificar/',
             {'email': 'dueno.otp@example.com', 'codigo': codigo},
             format='json',
@@ -117,7 +117,7 @@ class AccesoCodigoEmailTests(APITestCase):
         self.assertEqual(ver.data['user']['taller_id'], self.taller.id)
 
         # Reutilización del mismo código debe fallar
-        reuso = self.api.post(
+        reuso = APIClient().post(
             '/api/usuarios/login-codigo/verificar/',
             {'email': 'dueno.otp@example.com', 'codigo': codigo},
             format='json',
@@ -125,17 +125,17 @@ class AccesoCodigoEmailTests(APITestCase):
         self.assertEqual(reuso.status_code, 400)
 
     def test_anti_enumeracion_cuenta_inexistente_y_no_proveedor(self):
-        r_existe = self.api.post(
+        r_existe = APIClient().post(
             '/api/usuarios/login-codigo/solicitar/',
             {'email': 'dueno.otp@example.com'},
             format='json',
         )
-        r_no_existe = self.api.post(
+        r_no_existe = APIClient().post(
             '/api/usuarios/login-codigo/solicitar/',
             {'email': 'noexiste@example.com'},
             format='json',
         )
-        r_cliente = self.api.post(
+        r_cliente = APIClient().post(
             '/api/usuarios/login-codigo/solicitar/',
             {'email': 'cliente.otp@example.com'},
             format='json',
@@ -150,20 +150,20 @@ class AccesoCodigoEmailTests(APITestCase):
         self.assertEqual(mail.outbox[0].to, ['dueno.otp@example.com'])
 
     def test_nuevo_codigo_invalida_anterior(self):
-        self.api.post('/api/usuarios/login-codigo/solicitar/', {'email': 'dueno.otp@example.com'}, format='json')
+        APIClient().post('/api/usuarios/login-codigo/solicitar/', {'email': 'dueno.otp@example.com'}, format='json')
         codigo1 = _extraer_codigo_de_correo(mail.outbox[0].body)
 
-        self.api.post('/api/usuarios/login-codigo/solicitar/', {'email': 'dueno.otp@example.com'}, format='json')
+        APIClient().post('/api/usuarios/login-codigo/solicitar/', {'email': 'dueno.otp@example.com'}, format='json')
         codigo2 = _extraer_codigo_de_correo(mail.outbox[1].body)
 
-        r1 = self.api.post(
+        r1 = APIClient().post(
             '/api/usuarios/login-codigo/verificar/',
             {'email': 'dueno.otp@example.com', 'codigo': codigo1},
             format='json',
         )
         self.assertEqual(r1.status_code, 400)
 
-        r2 = self.api.post(
+        r2 = APIClient().post(
             '/api/usuarios/login-codigo/verificar/',
             {'email': 'dueno.otp@example.com', 'codigo': codigo2},
             format='json',
@@ -171,14 +171,14 @@ class AccesoCodigoEmailTests(APITestCase):
         self.assertEqual(r2.status_code, 200)
 
     def test_expiracion_y_limite_intentos(self):
-        self.api.post('/api/usuarios/login-codigo/solicitar/', {'email': 'dueno.otp@example.com'}, format='json')
+        APIClient().post('/api/usuarios/login-codigo/solicitar/', {'email': 'dueno.otp@example.com'}, format='json')
         codigo = _extraer_codigo_de_correo(mail.outbox[0].body)
         reg = CodigoAccesoEmail.objects.get(email='dueno.otp@example.com')
 
         # Expirado
         reg.expira_en = timezone.now() - timedelta(seconds=1)
         reg.save(update_fields=['expira_en'])
-        r_exp = self.api.post(
+        r_exp = APIClient().post(
             '/api/usuarios/login-codigo/verificar/',
             {'email': 'dueno.otp@example.com', 'codigo': codigo},
             format='json',
@@ -187,12 +187,12 @@ class AccesoCodigoEmailTests(APITestCase):
 
         # Límite de intentos (5 fallos bloquean el código)
         mail.outbox.clear()
-        self.api.post('/api/usuarios/login-codigo/solicitar/', {'email': 'dueno.otp@example.com'}, format='json')
+        APIClient().post('/api/usuarios/login-codigo/solicitar/', {'email': 'dueno.otp@example.com'}, format='json')
         codigo_ok = _extraer_codigo_de_correo(mail.outbox[0].body)
         codigo_malo = '000000' if codigo_ok != '000000' else '999999'
 
         for _ in range(5):
-            r_bad = self.api.post(
+            r_bad = APIClient().post(
                 '/api/usuarios/login-codigo/verificar/',
                 {'email': 'dueno.otp@example.com', 'codigo': codigo_malo},
                 format='json',
@@ -200,7 +200,7 @@ class AccesoCodigoEmailTests(APITestCase):
             self.assertEqual(r_bad.status_code, 400)
 
         # Incluso el código correcto ahora falla porque se agotaron los intentos
-        r_blocked = self.api.post(
+        r_blocked = APIClient().post(
             '/api/usuarios/login-codigo/verificar/',
             {'email': 'dueno.otp@example.com', 'codigo': codigo_ok},
             format='json',
@@ -210,14 +210,14 @@ class AccesoCodigoEmailTests(APITestCase):
     def test_rate_limit_correo_e_ip(self):
         # 5 solicitudes permitidas por correo, 6ta devuelve 429
         for i in range(5):
-            r = self.api.post(
+            r = APIClient().post(
                 '/api/usuarios/login-codigo/solicitar/',
                 {'email': 'dueno.otp@example.com'},
                 format='json',
                 REMOTE_ADDR='10.0.0.1',
             )
             self.assertEqual(r.status_code, 200, f'fallo en solicitud {i}')
-        r6 = self.api.post(
+        r6 = APIClient().post(
             '/api/usuarios/login-codigo/solicitar/',
             {'email': 'dueno.otp@example.com'},
             format='json',
@@ -229,14 +229,14 @@ class AccesoCodigoEmailTests(APITestCase):
         cache.clear()
         limpiar_rate_limit_fallback()
         for i in range(20):
-            r = self.api.post(
+            r = APIClient().post(
                 '/api/usuarios/login-codigo/solicitar/',
                 {'email': f'user{i}@example.com'},
                 format='json',
                 REMOTE_ADDR='10.0.0.99',
             )
             self.assertEqual(r.status_code, 200)
-        r21 = self.api.post(
+        r21 = APIClient().post(
             '/api/usuarios/login-codigo/solicitar/',
             {'email': 'user20@example.com'},
             format='json',
@@ -246,13 +246,13 @@ class AccesoCodigoEmailTests(APITestCase):
 
     def test_respeta_usuario_inactivo_y_mecanico_deshabilitado(self):
         # Solicitar código para mecánico activo
-        self.api.post('/api/usuarios/login-codigo/solicitar/', {'email': 'mec.otp@example.com'}, format='json')
+        APIClient().post('/api/usuarios/login-codigo/solicitar/', {'email': 'mec.otp@example.com'}, format='json')
         codigo_mec = _extraer_codigo_de_correo(mail.outbox[0].body)
 
         # Deshabilitar mecánico antes de verificar
         self.mec.activo = False
         self.mec.save(update_fields=['activo'])
-        r_mec = self.api.post(
+        r_mec = APIClient().post(
             '/api/usuarios/login-codigo/verificar/',
             {'email': 'mec.otp@example.com', 'codigo': codigo_mec},
             format='json',
@@ -261,11 +261,11 @@ class AccesoCodigoEmailTests(APITestCase):
 
         # Usuario inactivo tampoco puede entrar
         mail.outbox.clear()
-        self.api.post('/api/usuarios/login-codigo/solicitar/', {'email': 'dueno.otp@example.com'}, format='json')
+        APIClient().post('/api/usuarios/login-codigo/solicitar/', {'email': 'dueno.otp@example.com'}, format='json')
         codigo_owner = _extraer_codigo_de_correo(mail.outbox[0].body)
         self.owner.is_active = False
         self.owner.save(update_fields=['is_active'])
-        r_inact = self.api.post(
+        r_inact = APIClient().post(
             '/api/usuarios/login-codigo/verificar/',
             {'email': 'dueno.otp@example.com', 'codigo': codigo_owner},
             format='json',
@@ -273,7 +273,7 @@ class AccesoCodigoEmailTests(APITestCase):
         self.assertEqual(r_inact.status_code, 403)
 
     def test_login_contrasena_sigue_intacto(self):
-        r = self.api.post(
+        r = APIClient().post(
             '/api/usuarios/login-proveedor/',
             {'username': 'dueno.otp@example.com', 'password': 'Password123!'},
             format='json',
@@ -454,9 +454,19 @@ class InvitacionesEquipoTests(APITestCase):
         self.assertEqual(self.c_owner2.post(f'/api/usuarios/taller/invitaciones/{inv_id}/reenviar/').status_code, 404)
         self.assertEqual(self.c_owner2.post(f'/api/usuarios/taller/invitaciones/{inv_id}/revocar/').status_code, 404)
 
-        # Aceptar vincula cuenta existente
+        # Aceptar vincula cuenta existente, solo con la sesión de esa misma cuenta
         token = _extraer_token_de_correo(mail.outbox[0].body)
-        r_acc = self.c_anon.post('/api/usuarios/invitaciones/aceptar/', {'token': token}, format='json')
+        r_sin_sesion = self.c_anon.post('/api/usuarios/invitaciones/aceptar/', {'token': token}, format='json')
+        self.assertEqual(r_sin_sesion.status_code, 403, r_sin_sesion.data)
+        self.assertNotIn('token', r_sin_sesion.data)
+        c_otro = APIClient()
+        c_otro.force_authenticate(user=self.owner)
+        r_otro_usuario = c_otro.post('/api/usuarios/invitaciones/aceptar/', {'token': token}, format='json')
+        self.assertEqual(r_otro_usuario.status_code, 403, r_otro_usuario.data)
+        self.assertFalse(MiembroTaller.objects.filter(taller=self.taller, usuario=existente).exists())
+        c_existente = APIClient()
+        c_existente.force_authenticate(user=existente)
+        r_acc = c_existente.post('/api/usuarios/invitaciones/aceptar/', {'token': token}, format='json')
         self.assertEqual(r_acc.status_code, 200, r_acc.data)
         self.assertEqual(r_acc.data['user']['id'], existente.id)
         self.assertTrue(MiembroTaller.objects.filter(taller=self.taller, usuario=existente).exists())
@@ -593,8 +603,9 @@ class PermisosNuevosSupervisorTests(APITestCase):
         self.assertEqual(self.c_sup.get('/api/ordenes/cotizaciones-canal-plantillas/').status_code, 403)
         self.assertEqual(self.c_sup.get('/api/ordenes/pipeline-comercial/').status_code, 403)
 
-        # Mecánico -> 403 en pipeline y cotizaciones
-        self.assertEqual(self.c_mec.get('/api/ordenes/pipeline-comercial/').status_code, 403)
+        # Mecánico -> 403 en cotizaciones; el pipeline conserva el acceso previo del mecánico
+        self.assertEqual(self.c_mec.get('/api/ordenes/cotizaciones-canal/').status_code, 403)
+        self.assertNotEqual(self.c_mec.get('/api/ordenes/pipeline-comercial/').status_code, 403)
 
     def test_permiso_cobros_y_restriccion_costos_solo_mandante(self):
         # Con cobros=True supervisor puede ver caja (sin costos) y registrar cobro
@@ -666,35 +677,62 @@ class PermisosNuevosSupervisorTests(APITestCase):
         )
 
     def test_permiso_agenda_supervisor(self):
-        # Sin agenda -> 403 al asignar técnico o editar
+        # El permiso agenda no se exigía antes en el backend: un supervisor con agenda=False
+        # conserva el acceso que ya tenía a la agenda personal.
         self.sup.permisos['agenda'] = False
         self.sup.save(update_fields=['permisos'])
+        r_patch = self.c_sup.patch(
+            f'/api/ordenes/citas-agenda-personal/{self.cita.id}/',
+            {'notas': 'Supervisor sin agenda explícita'},
+            format='json',
+        )
+        self.assertNotEqual(r_patch.status_code, 403, r_patch.data)
         r_asig = self.c_sup.post(
             f'/api/ordenes/citas-agenda-personal/{self.cita.id}/asignar-mecanico/',
             {'miembro_taller_id': self.mec.id},
             format='json',
         )
-        self.assertEqual(r_asig.status_code, 403)
+        self.assertNotEqual(r_asig.status_code, 403)
 
-        r_patch_no = self.c_sup.patch(
-            f'/api/ordenes/citas-agenda-personal/{self.cita.id}/',
-            {'notas': 'Intento sin permiso'},
-            format='json',
-        )
-        self.assertEqual(r_patch_no.status_code, 403)
+    def test_ip_no_se_puede_falsificar_con_x_forwarded_for(self):
+        from mecanimovilapp.apps.usuarios.services.acceso_codigo import obtener_ip_cliente
+        from django.test import RequestFactory
+        rf = RequestFactory()
+        req = rf.post('/', HTTP_X_FORWARDED_FOR='1.2.3.4, 10.0.0.7', REMOTE_ADDR='10.0.0.1')
+        self.assertEqual(obtener_ip_cliente(req), '10.0.0.7')
+        req = rf.post('/', HTTP_X_FORWARDED_FOR='no-es-ip', REMOTE_ADDR='10.0.0.1')
+        self.assertEqual(obtener_ip_cliente(req), '10.0.0.1')
 
-        # Con agenda=True -> permitido (no 403; PATCH devuelve 200)
-        self.sup.permisos['agenda'] = True
-        self.sup.save(update_fields=['permisos'])
-        r_patch_ok = self.c_sup.patch(
-            f'/api/ordenes/citas-agenda-personal/{self.cita.id}/',
-            {'notas': 'Editado con permiso de agenda'},
+        cache.clear()
+        limpiar_rate_limit_fallback()
+        for i in range(20):
+            r = APIClient().post(
+                '/api/usuarios/login-codigo/solicitar/',
+                {'email': f'spoof{i}@example.com'},
+                format='json',
+                REMOTE_ADDR='10.0.0.50',
+                HTTP_X_FORWARDED_FOR=f'6.6.6.{i}, 10.0.0.50',
+            )
+            self.assertEqual(r.status_code, 200)
+        r21 = APIClient().post(
+            '/api/usuarios/login-codigo/solicitar/',
+            {'email': 'spoof21@example.com'},
             format='json',
+            REMOTE_ADDR='10.0.0.50',
+            HTTP_X_FORWARDED_FOR='8.8.8.8, 10.0.0.50',
         )
-        self.assertNotEqual(r_patch_ok.status_code, 403, r_patch_ok.data)
-        r_asig_ok = self.c_sup.post(
-            f'/api/ordenes/citas-agenda-personal/{self.cita.id}/asignar-mecanico/',
-            {'miembro_taller_id': self.mec.id},
-            format='json',
-        )
-        self.assertNotEqual(r_asig_ok.status_code, 403)
+        self.assertEqual(r21.status_code, 429)
+
+    def test_limite_de_verificaciones_por_correo(self):
+        cache.clear()
+        limpiar_rate_limit_fallback()
+        codigos = []
+        for i in range(11):
+            r = APIClient().post(
+                '/api/usuarios/login-codigo/verificar/',
+                {'email': 'limite.ver@example.com', 'codigo': '000000'},
+                format='json',
+                REMOTE_ADDR=f'10.1.0.{i}',
+            )
+            codigos.append(r.status_code)
+        self.assertEqual(codigos[-1], 429, codigos)

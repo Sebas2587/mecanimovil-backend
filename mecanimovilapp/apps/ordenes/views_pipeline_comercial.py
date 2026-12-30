@@ -24,8 +24,6 @@ class PipelineComercialViewSet(viewsets.ViewSet):
 
     def _contexto(self, request):
         taller_ctx, miembro_ctx, rol_ctx = resolver_contexto_taller(request.user)
-        if rol_ctx == 'mecanico':
-            raise PermissionDenied('Los mecánicos no tienen acceso a cotizaciones ni historial comercial.')
         if rol_ctx == 'supervisor' and not (miembro_ctx and miembro_ctx.tiene_permiso('cotizaciones')):
             raise PermissionDenied('No tienes permiso para ver cotizaciones ni historial comercial.')
         miembro_param = request.query_params.get('miembro_taller')

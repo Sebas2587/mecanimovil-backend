@@ -55,18 +55,6 @@ class IsCitaAgendaPersonalOwner(permissions.BasePermission):
         return False
 
 
-
-def _exigir_gestion_agenda(user, accion: str):
-    from rest_framework.exceptions import PermissionDenied
-    from mecanimovilapp.apps.usuarios.services.taller_contexto import resolver_contexto_taller
-
-    _taller, miembro, rol = resolver_contexto_taller(user)
-    if rol == 'mecanico':
-        raise PermissionDenied(f'Los mecánicos no pueden {accion}.')
-    if rol == 'supervisor' and not (miembro and miembro.tiene_permiso('agenda')):
-        raise PermissionDenied(f'No tienes permiso de agenda para {accion}.')
-
-
 class CitaAgendaPersonalViewSet(viewsets.GenericViewSet):
     permission_classes = [permissions.IsAuthenticated, IsProveedor, IsCitaAgendaPersonalOwner]
     serializer_class = CitaAgendaPersonalSerializer
@@ -152,7 +140,7 @@ class CitaAgendaPersonalViewSet(viewsets.GenericViewSet):
     def create(self, request):
         from mecanimovilapp.apps.usuarios.services.taller_contexto import exigir_no_mecanico_equipo
 
-        _exigir_gestion_agenda(request.user, 'crear citas personales')
+        exigir_no_mecanico_equipo(request.user, 'crear citas personales')
         ser = CitaAgendaPersonalCreateSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
         data = ser.validated_data
@@ -180,7 +168,7 @@ class CitaAgendaPersonalViewSet(viewsets.GenericViewSet):
     def partial_update(self, request, pk=None):
         from mecanimovilapp.apps.usuarios.services.taller_contexto import exigir_no_mecanico_equipo
 
-        _exigir_gestion_agenda(request.user, 'editar citas personales')
+        exigir_no_mecanico_equipo(request.user, 'editar citas personales')
         cita = self.get_object()
         ser = CitaAgendaPersonalUpdateSerializer(data=request.data, partial=True)
         ser.is_valid(raise_exception=True)
@@ -207,7 +195,7 @@ class CitaAgendaPersonalViewSet(viewsets.GenericViewSet):
     def destroy(self, request, pk=None):
         from mecanimovilapp.apps.usuarios.services.taller_contexto import exigir_no_mecanico_equipo
 
-        _exigir_gestion_agenda(request.user, 'eliminar citas personales')
+        exigir_no_mecanico_equipo(request.user, 'eliminar citas personales')
         cita = self.get_object()
         if cita.estado != 'cancelada':
             return Response(
@@ -545,7 +533,7 @@ class CitaAgendaPersonalViewSet(viewsets.GenericViewSet):
         from django.core.exceptions import ValidationError as DjangoValidationError
         from mecanimovilapp.apps.usuarios.services.taller_contexto import exigir_no_mecanico_equipo
 
-        _exigir_gestion_agenda(request.user, 'asignar técnicos')
+        exigir_no_mecanico_equipo(request.user, 'asignar técnicos')
         cita = self.get_object()
         miembro_id = request.data.get('miembro_taller_id')
         if miembro_id is not None and miembro_id != '':
