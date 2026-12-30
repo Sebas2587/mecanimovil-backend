@@ -13,6 +13,7 @@ from mecanimovilapp.apps.pagos.models import LiquidacionProveedor
 from mecanimovilapp.apps.usuarios.models import (
     Cliente,
     DireccionUsuario,
+    MecanicoDomicilio,
     PushToken,
     Taller,
     Usuario,
@@ -121,7 +122,17 @@ def eliminar_cuenta_usuario(usuario: Usuario, *, password: str | None = None) ->
 
     if usuario.foto_perfil:
         try:
-            usuario.foto_perfil.delete(save=False)
+            nombre_foto = usuario.foto_perfil.name
+            # Retirar la imagen de los perfiles propios que comparten esta foto.
+            for modelo in (Taller, MecanicoDomicilio):
+                modelo.objects.filter(usuario=usuario, foto_perfil=nombre_foto).update(foto_perfil=None)
+            compartida = (
+                Taller.objects.filter(foto_perfil=nombre_foto).exists()
+                or MecanicoDomicilio.objects.filter(foto_perfil=nombre_foto).exists()
+                or Usuario.objects.filter(foto_perfil=nombre_foto).exclude(pk=usuario.pk).exists()
+            )
+            if not compartida:
+                usuario.foto_perfil.delete(save=False)
         except Exception:
             pass
 
