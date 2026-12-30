@@ -601,6 +601,7 @@ def completar_montos_mano(
     for row, monto, minutos, faltaba in preparados:
         if faltaba:
             monto = max(1, int(round(hora_recalc * minutos / 60)))
+            row['mano_obra_faltante_modelo'] = True
         row['monto_clp'] = monto
         row['precio_mano_obra_clp'] = monto
         out.append(row)

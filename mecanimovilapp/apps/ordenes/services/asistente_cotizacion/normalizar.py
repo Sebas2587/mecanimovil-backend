@@ -116,6 +116,17 @@ def normalizar_repuesto(item: Any, idx: int) -> dict[str, Any]:
         out['calidad_pendiente'] = True
     if item.get('seleccion_cliente') is True:
         out['seleccion_cliente'] = True
+    if item.get('precio_a_consultar') is True:
+        out['precio_a_consultar'] = True
+    if item.get('precio_por_confirmar') is True:
+        out['precio_por_confirmar'] = True
+    for k_str in ('origen_precio', 'tienda_sugerida_consulta', 'identidad_clave'):
+        val_s = str(item.get(k_str) or '').strip()
+        if val_s:
+            out[k_str] = val_s[:120]
+    mo_sug = _to_int_clp(item.get('mano_obra_sugerida_clp') or item.get('mano_obra_clp'))
+    if str(item.get('origen') or '').strip() == 'sugerencia' and mo_sug > 0:
+        out['mano_obra_sugerida_clp'] = mo_sug
     origen = str(item.get('origen') or '').strip()
     if origen in ('pedido', 'sugerencia'):
         out['origen'] = origen
@@ -281,9 +292,15 @@ def totales_desde_lineas_respuesta(
         cant = max(1, int(rep.get('cantidad') or 1))
         costo_rep += cant * _to_int_clp(precio)
     mo = 0
-    for lin in mano_obra_lineas or []:
-        if isinstance(lin, dict):
-            mo += _to_int_clp(lin.get('monto_clp'))
+    for i, lin in enumerate(mano_obra_lineas or []):
+        if not isinstance(lin, dict):
+            continue
+        if str(lin.get('origen') or '') == 'sugerencia' and str(lin.get('estado_sugerencia') or '') != 'aceptada':
+            continue
+        if lin.get('precio_pendiente') is True or lin.get('monto_clp') is None:
+            faltantes.append(str(lin.get('nombre') or lin.get('id') or f'mo-{i}'))
+            continue
+        mo += _to_int_clp(lin.get('monto_clp'))
     desc, total = calcular_descuento_aplicado(
         costo_repuestos_clp=costo_rep,
         mano_obra_clp=mo,
@@ -396,6 +413,17 @@ def normalizar_cotizacion_ia(data: dict[str, Any], ctx: dict[str, Any]) -> dict[
     if not isinstance(repuestos_raw, list):
         repuestos_raw = []
     repuestos = [normalizar_repuesto(r, i) for i, r in enumerate(repuestos_raw[:12])]
+    sugerencias_raw = data.get('sugerencias') or []
+    if isinstance(sugerencias_raw, list):
+        for j, sug in enumerate(sugerencias_raw[:6]):
+            if not isinstance(sug, dict):
+                continue
+            item_sug = dict(sug)
+            item_sug['origen'] = 'sugerencia'
+            item_sug['estado_sugerencia'] = 'pendiente'
+            if not str(item_sug.get('motivo_sugerencia') or '').strip():
+                item_sug['motivo_sugerencia'] = str(item_sug.get('motivo') or '').strip()
+            repuestos.append(normalizar_repuesto(item_sug, len(repuestos) + j))
 
     mano_obra = _to_int_clp(data.get('mano_obra_clp'))
     if mano_obra == 0:
@@ -428,6 +456,27 @@ def normalizar_cotizacion_ia(data: dict[str, Any], ctx: dict[str, Any]) -> dict[
         deduplicar_mano_obra_lineas,
         deduplicar_repuestos,
     )
+
+    # Preservar metadatos de horas/tarifa/explicación que devolvió el modelo en servicios_lineas
+    from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.explicacion_y_plan import (
+        clave_canonica_mano_obra,
+    )
+    meta_por_clave: dict[str, dict[str, Any]] = {}
+    for raw_lin in (data.get('servicios_lineas') or []):
+        if isinstance(raw_lin, dict):
+            ck = clave_canonica_mano_obra(raw_lin)
+            if ck and ck not in meta_por_clave:
+                meta_por_clave[ck] = raw_lin
+    for lin in servicios_lineas:
+        if not isinstance(lin, dict):
+            continue
+        ck = clave_canonica_mano_obra(lin)
+        src_lin = meta_por_clave.get(ck)
+        if not src_lin:
+            continue
+        for k_meta in ('horas_estimadas', 'tarifa_hora_clp', 'origen_tarifa', 'explicacion_mano_obra', 'solape_aplicado'):
+            if src_lin.get(k_meta) not in (None, '') and not lin.get(k_meta):
+                lin[k_meta] = src_lin[k_meta]
 
     repuestos = deduplicar_repuestos(repuestos)
     servicios_lineas = deduplicar_mano_obra_lineas(servicios_lineas)

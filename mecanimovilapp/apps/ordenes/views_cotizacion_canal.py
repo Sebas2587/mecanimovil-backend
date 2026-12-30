@@ -398,6 +398,15 @@ class CotizacionCanalViewSet(viewsets.ModelViewSet):
             linea_necesita_busqueda_web(rep) for rep in reps if isinstance(rep, dict)
         )
         meta = dict(cotizacion.metadata or {})
+        # La respuesta síncrona ya no corre el ciclo de completitud: sigue en la
+        # cola existente. También se dispara si solo falta mano de obra o un
+        # adicional pendiente sin precio (antes solo si faltaba una ficha).
+        completitud = (contenido or {}).get('completitud')
+        if isinstance(completitud, dict):
+            meta['completitud'] = completitud
+            cotizacion.metadata = meta
+            if not completitud.get('completo'):
+                necesita_web = True
         if necesita_web:
             cotizacion.metadata = marcar_busqueda_web_pendiente(meta, repuestos=reps)
             if cotizacion.metadata.get('busqueda_web_estado') == 'pendiente':

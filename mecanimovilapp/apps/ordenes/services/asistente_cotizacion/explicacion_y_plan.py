@@ -85,54 +85,134 @@ def _singular_token(tok: str) -> str:
     return tok
 
 
-def clave_canonica_repuesto(rep: dict[str, Any]) -> str:
-    """Clave morfológica general para deduplicar sin mezclar piezas ni ejes distintos.
-
-    Preserva distinciones reales: pastilla != balata, kit != bomba != cilindro,
-    delantero != trasero, izquierdo != derecho.
-    """
-    nombre = _norm_plano(str(rep.get('nombre') or ''))
-    for pref in _PREFIJOS_EMPAQUE:
-        if nombre.startswith(pref):
-            nombre = nombre[len(pref):].strip()
-    tokens = [
-        _singular_token(t)
-        for t in nombre.split()
-        if t and t not in _STOPWORDS_CLAVE
-    ]
-    if not tokens:
-        return ''
-    return ' '.join(sorted(set(tokens)))
+def _tokens_marca_repuesto(rep: dict[str, Any]) -> set[str]:
+    marca = _norm_plano(str(rep.get('marca_repuesto') or ''))
+    if not marca:
+        return set()
+    return {_singular_token(t) for t in marca.split() if t and t not in _STOPWORDS_CLAVE}
 
 
-def clave_canonica_mano_obra(linea: dict[str, Any]) -> str:
-    nombre = _norm_plano(str(linea.get('nombre') or ''))
-    for pref in _PREFIJOS_EMPAQUE:
-        if nombre.startswith(pref):
-            nombre = nombre[len(pref):].strip()
-    tokens = [
-        _singular_token(t)
-        for t in nombre.split()
-        if t and t not in _STOPWORDS_CLAVE
-    ]
-    return ' '.join(sorted(set(tokens)))
-
-
-# Palabras de empaque/presentación: no cambian qué pieza es ("kit de embrague" = "embrague").
-# No incluye nombres de piezas (bomba, cilindro, disco, rodamiento...), que sí distinguen.
+# Palabras de empaque/presentación: en mano de obra son opcionales ("cambio de kit de embrague" == "cambio de embrague");
+# en repuestos "kit" se conserva como núcleo para no fusionar "kit de embrague" con "bomba de embrague" o "cilindro de embrague".
 _TOKENS_EMPAQUE = frozenset({'kit', 'juego', 'set', 'pack'})
 _EJES = frozenset({'delantero', 'trasero'})
 _LADOS = frozenset({'izquierdo', 'derecho'})
 
 
-def _tokens_repuesto(rep: dict[str, Any]) -> frozenset[str]:
-    clave = clave_canonica_repuesto(rep)
-    return frozenset(t for t in clave.split() if t)
-
-
 def _es_especificacion(tok: str) -> bool:
     """Token con dígitos: viscosidad (5w30), medida, voltaje, etc."""
     return any(ch.isdigit() for ch in tok)
+
+
+def _estructura_nominal(texto: str, *, marca_toks: set[str] | None = None, quitar_kit: bool = False) -> dict[str, Any]:
+    """Analiza la estructura gramatical en español sin listas de piezas escritas a mano:
+    [núcleo] (de [complemento_de])? [ejes]? [lados]? [specs]? [calificadores]?
+
+    - "Pastillas de freno delanteras" -> nucleo="pastilla", de="freno", ejes={"delantero"}
+    - "Pastillas delanteras"          -> nucleo="pastilla", de="",      ejes={"delantero"}
+    - "Pastillas de freno delanteras Bosch" -> nucleo="pastilla", de="freno", ejes={"delantero"}
+    - "Filtro de aceite" vs "Filtro de aire" -> nucleo="filtro", de="aceite" != de="aire"
+    - "Kit de embrague" vs "Bomba de embrague" -> nucleo="kit" != nucleo="bomba"
+    """
+    nombre = _norm_plano(texto)
+    for pref in _PREFIJOS_EMPAQUE:
+        if nombre.startswith(pref):
+            nombre = nombre[len(pref):].strip()
+    raw_words = [w for w in nombre.split() if w]
+    if not raw_words:
+        return {'nucleo': '', 'de': '', 'ejes': frozenset(), 'lados': frozenset(), 'specs': frozenset(), 'tokens': frozenset()}
+
+    # Extraer complemento inmediato después de "de" / "del" (antes de quitar stopwords)
+    comp_de = ''
+    for i, w in enumerate(raw_words):
+        if w in ('de', 'del') and i + 1 < len(raw_words):
+            cand = _singular_token(raw_words[i + 1])
+            if cand not in _STOPWORDS_CLAVE and cand not in _EJES and cand not in _LADOS and not _es_especificacion(cand):
+                comp_de = cand
+                break
+
+    m_toks = marca_toks or set()
+    ordenados: list[str] = []
+    for w in raw_words:
+        if w in _STOPWORDS_CLAVE:
+            continue
+        t = _singular_token(w)
+        if t in m_toks:
+            continue
+        if quitar_kit and t in _TOKENS_EMPAQUE:
+            continue
+        ordenados.append(t)
+
+    ejes = frozenset(t for t in ordenados if t in _EJES)
+    lados = frozenset(t for t in ordenados if t in _LADOS)
+    specs = frozenset(t for t in ordenados if _es_especificacion(t))
+    sustantivos = [t for t in ordenados if t not in _EJES and t not in _LADOS and not _es_especificacion(t)]
+    nucleo = sustantivos[0] if sustantivos else ''
+    if quitar_kit and comp_de and nucleo == comp_de:
+        comp_de = ''
+    # Si el núcleo es un empaque ("kit") y tiene complemento ("embrague"), la clave de repuesto incluye ambos
+    return {
+        'nucleo': nucleo,
+        'de': comp_de,
+        'ejes': ejes,
+        'lados': lados,
+        'specs': specs,
+        'tokens': frozenset(ordenados),
+    }
+
+
+def clave_canonica_repuesto(rep: dict[str, Any]) -> str:
+    """Clave estructural general para repuestos sin listas hardcodeadas de piezas.
+
+    Preserva distinciones reales: pastilla != balata, kit != bomba != cilindro,
+    filtro de aceite != filtro de aire, delantero != trasero, izquierdo != derecho.
+    """
+    est = _estructura_nominal(
+        str(rep.get('nombre') or ''),
+        marca_toks=_tokens_marca_repuesto(rep),
+        quitar_kit=False,
+    )
+    if not est['nucleo']:
+        return ''
+    partes = [est['nucleo']]
+    # Conservar el complemento "de X" cuando el núcleo es genérico/empaque o tiene complemento estructural
+    # Nota: para permitir que "Pastillas de freno delanteras" == "Pastillas delanteras",
+    # la clave exacta usa núcleo + ejes + lados + specs, y _compatibles verifica que comp_de no se contradiga
+    # (ej. "Filtro de aceite" vs "Filtro de aire" tienen comp_de distintos -> NO se fusionan).
+    if est['nucleo'] in _TOKENS_EMPAQUE and est['de']:
+        partes.append(est['de'])
+    partes.extend(sorted(est['ejes']))
+    partes.extend(sorted(est['lados']))
+    partes.extend(sorted(est['specs']))
+    return ' '.join(partes)
+
+
+def clave_canonica_mano_obra(linea: dict[str, Any]) -> str:
+    est = _estructura_nominal(
+        str(linea.get('nombre') or ''),
+        quitar_kit=True,
+    )
+    if not est['nucleo']:
+        return ''
+    partes = [est['nucleo']]
+    if est['de'] and est['de'] != est['nucleo']:
+        # En "cambio de pastillas de freno delanteras" vs "cambio de pastillas delanteras",
+        # el núcleo ya identifica la pieza; si es "cambio de bomba de embrague" vs "cambio de bomba de agua",
+        # se distingue por comp_de en _compatibles_mano_obra.
+        pass
+    partes.extend(sorted(est['ejes']))
+    partes.extend(sorted(est['lados']))
+    partes.extend(sorted(est['specs']))
+    return ' '.join(partes)
+
+
+def _tokens_repuesto(rep: dict[str, Any]) -> frozenset[str]:
+    est = _estructura_nominal(
+        str(rep.get('nombre') or ''),
+        marca_toks=_tokens_marca_repuesto(rep),
+        quitar_kit=False,
+    )
+    return est['tokens']
 
 
 def _partes_clave(tokens: frozenset[str]) -> dict[str, frozenset[str]]:
@@ -147,18 +227,28 @@ def _partes_clave(tokens: frozenset[str]) -> dict[str, frozenset[str]]:
     }
 
 
-def _compatibles(a: frozenset[str], b: frozenset[str]) -> bool:
-    """Misma pieza con distinto nivel de detalle, sin contradicciones.
-
-    Compatible solo si la pieza base coincide y ninguna especificación, eje o
-    lado se contradice (uno puede no indicarlo). Ejes opuestos o viscosidades
-    distintas nunca se fusionan.
+def _son_repuestos_compatibles(rep_a: dict[str, Any], rep_b: dict[str, Any]) -> bool:
+    """Dos repuestos representan la misma pieza si comparten núcleo gramatical y no
+    contradicen su complemento "de X", eje, lado ni especificación numérica.
     """
-    pa, pb = _partes_clave(a), _partes_clave(b)
-    if not pa['base'] or pa['base'] != pb['base']:
+    ea = _estructura_nominal(str(rep_a.get('nombre') or ''), marca_toks=_tokens_marca_repuesto(rep_a), quitar_kit=False)
+    eb = _estructura_nominal(str(rep_b.get('nombre') or ''), marca_toks=_tokens_marca_repuesto(rep_b), quitar_kit=False)
+    if not ea['nucleo'] or not eb['nucleo']:
         return False
+    # Permitir "Kit de embrague" == "Embrague" (empaque vs objeto directo)
+    nucleos_ok = (
+        ea['nucleo'] == eb['nucleo']
+        or (ea['nucleo'] in _TOKENS_EMPAQUE and ea['de'] and ea['de'] == eb['nucleo'])
+        or (eb['nucleo'] in _TOKENS_EMPAQUE and eb['de'] and eb['de'] == ea['nucleo'])
+    )
+    if not nucleos_ok:
+        return False
+    # Si ambos especifican complemento "de X" y son distintos (ej. "filtro de aceite" vs "filtro de aire"), NO fusionar
+    if ea['de'] and eb['de'] and ea['de'] != eb['de']:
+        if not (ea['nucleo'] in _TOKENS_EMPAQUE or eb['nucleo'] in _TOKENS_EMPAQUE):
+            return False
     for campo in ('specs', 'ejes', 'lados'):
-        if pa[campo] and pb[campo] and pa[campo] != pb[campo]:
+        if ea[campo] and eb[campo] and ea[campo] != eb[campo]:
             return False
     return True
 
@@ -230,10 +320,17 @@ def deduplicar_repuestos(repuestos: list[dict[str, Any]] | None) -> list[dict[st
         if not nombre:
             continue
         clave = clave_canonica_repuesto(rep)
-        if clave and clave in indice_por_clave:
-            pos = indice_por_clave[clave]
-            salida[pos] = _combinar_repuestos_duplicados(salida[pos], rep)
-        else:
+        fusionado = False
+        for pos, prev in enumerate(salida):
+            if _son_repuestos_compatibles(prev, rep):
+                # Solo fusionar directo si tienen los mismos ejes/lados/specs (la fusión por detalle resuelve genérico vs específico)
+                ea = _estructura_nominal(str(prev.get('nombre') or ''), marca_toks=_tokens_marca_repuesto(prev), quitar_kit=False)
+                eb = _estructura_nominal(str(rep.get('nombre') or ''), marca_toks=_tokens_marca_repuesto(rep), quitar_kit=False)
+                if ea['ejes'] == eb['ejes'] and ea['lados'] == eb['lados'] and ea['specs'] == eb['specs']:
+                    salida[pos] = _combinar_repuestos_duplicados(prev, rep)
+                    fusionado = True
+                    break
+        if not fusionado:
             if clave:
                 indice_por_clave[clave] = len(salida)
             salida.append(rep)
@@ -241,6 +338,9 @@ def deduplicar_repuestos(repuestos: list[dict[str, Any]] | None) -> list[dict[st
     salida = _fusionar_por_detalle(salida)
 
     for rep in salida:
+        clave = clave_canonica_repuesto(rep)
+        if clave:
+            rep['identidad_clave'] = clave
         precio = int(rep.get('precio_unitario_clp') or 0)
         if precio <= 0:
             rep['precio_unitario_clp'] = 0
@@ -257,43 +357,43 @@ def _fusionar_por_detalle(lineas: list[dict[str, Any]]) -> list[dict[str, Any]]:
     resultado = [dict(r) for r in lineas]
     eliminar: set[int] = set()
 
-    grupos: dict[frozenset[str], list[int]] = {}
-    for i, t in enumerate(tokens):
-        if not t:
-            continue
-        base = _partes_clave(t)['base']
-        if not base:
-            continue
-        grupos.setdefault(base, []).append(i)
+    grupos_compat: list[list[int]] = []
+    for i in sorted(range(len(lineas)), key=lambda k: -_detalle(tokens[k])):
+        calzan = [
+            g for g in grupos_compat
+            if all(_son_repuestos_compatibles(lineas[i], lineas[j]) for j in g)
+        ]
+        if len(calzan) == 1:
+            calzan[0].append(i)
+        else:
+            grupos_compat.append([i])
 
-    for idxs in grupos.values():
-        if len(idxs) < 2:
+    for g in grupos_compat:
+        if len(g) < 2:
             continue
-        # Primero las más detalladas: forman grupos; una genérica solo se une si
-        # calza con exactamente un grupo.
-        grupos_compat: list[list[int]] = []
-        for i in sorted(idxs, key=lambda k: -_detalle(tokens[k])):
-            calzan = [
-                g for g in grupos_compat
-                if all(_compatibles(tokens[i], tokens[j]) for j in g)
-            ]
-            if len(calzan) == 1:
-                calzan[0].append(i)
-            else:
-                grupos_compat.append([i])
-        for g in grupos_compat:
-            if len(g) < 2:
+        destino = max(g, key=lambda j: (_detalle(tokens[j]), _puntaje_calidad_repuesto(resultado[j])))
+        nombre_detallado = lineas[max(g, key=lambda j: _detalle(tokens[j]))].get('nombre')
+        for i in g:
+            if i == destino:
                 continue
-            destino = max(g, key=lambda j: (_detalle(tokens[j]), _puntaje_calidad_repuesto(resultado[j])))
-            nombre_detallado = lineas[max(g, key=lambda j: _detalle(tokens[j]))].get('nombre')
-            for i in g:
-                if i == destino:
-                    continue
-                resultado[destino] = _combinar_repuestos_duplicados(resultado[destino], resultado[i])
-                eliminar.add(i)
-            if nombre_detallado:
-                resultado[destino]['nombre'] = nombre_detallado
+            resultado[destino] = _combinar_repuestos_duplicados(resultado[destino], resultado[i])
+            eliminar.add(i)
+        if nombre_detallado:
+            resultado[destino]['nombre'] = nombre_detallado
     return [r for k, r in enumerate(resultado) if k not in eliminar]
+
+
+def _son_faenas_compatibles(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    ea = _estructura_nominal(str(a.get('nombre') or ''), quitar_kit=True)
+    eb = _estructura_nominal(str(b.get('nombre') or ''), quitar_kit=True)
+    if not ea['nucleo'] or ea['nucleo'] != eb['nucleo']:
+        return False
+    if ea['de'] and eb['de'] and ea['de'] != eb['de']:
+        return False
+    for campo in ('specs', 'ejes', 'lados'):
+        if ea[campo] and eb[campo] and ea[campo] != eb[campo]:
+            return False
+    return True
 
 
 def deduplicar_mano_obra_lineas(lineas: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
@@ -301,7 +401,6 @@ def deduplicar_mano_obra_lineas(lineas: list[dict[str, Any]] | None) -> list[dic
     if not lineas:
         return []
     salida: list[dict[str, Any]] = []
-    indice_por_clave: dict[str, int] = {}
     for raw in lineas:
         if not isinstance(raw, dict):
             continue
@@ -310,16 +409,26 @@ def deduplicar_mano_obra_lineas(lineas: list[dict[str, Any]] | None) -> list[dic
         if not nombre:
             continue
         clave = clave_canonica_mano_obra(lin)
+        if clave:
+            lin['identidad_clave'] = clave
         monto = int(lin.get('monto_clp') or 0)
-        if clave and clave in indice_por_clave:
-            pos = indice_por_clave[clave]
-            prev = salida[pos]
+        pos_match = next(
+            (idx for idx, prev in enumerate(salida) if _son_faenas_compatibles(prev, lin)),
+            None,
+        )
+        if pos_match is not None:
+            prev = salida[pos_match]
             prev_monto = int(prev.get('monto_clp') or 0)
             if monto > prev_monto:
-                salida[pos] = lin
+                for extra_k in ('id', 'horas_estimadas', 'tarifa_hora_clp', 'origen_tarifa', 'explicacion_mano_obra', 'solape_aplicado'):
+                    if not lin.get(extra_k) and prev.get(extra_k):
+                        lin[extra_k] = prev[extra_k]
+                salida[pos_match] = lin
+            else:
+                for extra_k in ('id', 'horas_estimadas', 'tarifa_hora_clp', 'origen_tarifa', 'explicacion_mano_obra', 'solape_aplicado'):
+                    if not prev.get(extra_k) and lin.get(extra_k):
+                        prev[extra_k] = lin[extra_k]
         else:
-            if clave:
-                indice_por_clave[clave] = len(salida)
             salida.append(lin)
     return salida
 
@@ -402,9 +511,13 @@ def interpretar_pedido_previo(
     mano_obra_nombres = [m['nombre'] for m in mano_obra_dedup]
 
     servicio_interpretado = (
-        mano_obra_nombres[0]
-        if mano_obra_nombres
-        else (servicio_nombre.strip() or texto[:120] or 'Servicio mecánico')
+        ' + '.join(mano_obra_nombres)
+        if len(mano_obra_nombres) > 1
+        else (
+            mano_obra_nombres[0]
+            if mano_obra_nombres
+            else (servicio_nombre.strip() or texto[:120] or 'Servicio mecánico')
+        )
     )
 
     return {
