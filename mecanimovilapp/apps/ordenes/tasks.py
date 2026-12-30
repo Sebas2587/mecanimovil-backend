@@ -1545,6 +1545,26 @@ def buscar_precios_web_cotizacion_task(self, cotizacion_id: int):
                 exc_info=True,
             )
         
+        # Precio de tienda verificado contra la ficha enlazada, envases según los
+        # litros con respaldo y margen del taller una sola vez.
+        try:
+            from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.precio_tienda_verificado import (
+                normalizar_linea_tienda,
+            )
+
+            _margen_taller = getattr(cot.taller, 'margen_ganancia_pct', None) if cot.taller_id else None
+            _pedido_txt = ' '.join(
+                x for x in (cot.servicio_nombre or '', cot.descripcion_problema or '') if x
+            )
+            cot.repuestos = [
+                normalizar_linea_tienda(
+                    r, pedido=_pedido_txt, margen_pct=float(_margen_taller) if _margen_taller else None,
+                ) if isinstance(r, dict) else r
+                for r in (cot.repuestos or [])
+            ]
+        except Exception:
+            logger.exception('verificar precio de tienda cot=%s', cotizacion_id)
+
         aplicar_totales_cotizacion(cot)
         _abortar_si_cancelada()
         # La mano de obra vive en metadata.servicios_lineas: si el taller la editó

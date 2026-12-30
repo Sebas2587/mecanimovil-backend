@@ -566,9 +566,8 @@ def aplicar_cantidad_aceite_motor(
         cilindraje=cilindraje,
         tipo_motor=tipo_motor,
     )
-    if litros is None:
-        return rep
-    rep['cantidad'] = litros
+    # La cantidad de la línea son envases, calculados desde los litros con
+    # respaldo y el formato de venta (precio_tienda_verificado). No se fuerza.
     return rep
 
 
@@ -2879,6 +2878,17 @@ def enriquecer_repuestos_cotizacion(
 
         # Thin layer: apply taller's configured margin if cost is known and margin is set
         aplicar_margen_taller(next_rep, taller)
+        if str(next_rep.get('url_producto') or '').strip() and str(next_rep.get('fuente_marketplace') or '') == 'web':
+            from .precio_tienda_verificado import normalizar_linea_tienda
+
+            _m = getattr(taller, 'margen_ganancia_pct', None) if taller is not None else None
+            try:
+                _m = float(_m) if _m is not None else None
+            except (TypeError, ValueError):
+                _m = None
+            next_rep = normalizar_linea_tienda(
+                next_rep, pedido=servicio_nombre or '', margen_pct=_m, verificar=False,
+            )
 
         out.append(next_rep)
     return out

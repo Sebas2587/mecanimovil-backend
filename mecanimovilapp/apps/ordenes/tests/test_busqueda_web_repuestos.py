@@ -1946,11 +1946,9 @@ class CoberturaPiezasComunesTests(SimpleTestCase):
         unit, nota = precio_unitario_desde_envase(
             'Aceite 5W40 sintético', 39960, 'Aceite 5W40 4L',
         )
-        self.assertEqual(unit, 9990)
-        self.assertIn('4 L', nota)
-        self.assertIn('39.960', nota)
-        self.assertIn('9.990', nota)
-        self.assertIn('litro', nota)
+        # El precio de tienda es el del envase enlazado; no se divide por litro.
+        self.assertEqual(unit, 39960)
+        self.assertEqual(nota, '')
 
         igual, sin_nota = precio_unitario_desde_envase(
             'Aceite 5W40 sintético', 12990, 'Aceite 5W40 1L',
@@ -1967,14 +1965,14 @@ class CoberturaPiezasComunesTests(SimpleTestCase):
         litros, nota_lts = precio_unitario_desde_envase(
             'Aceite de motor', 40000, 'Aceite motor 5W40 4 litros',
         )
-        self.assertEqual(litros, 10000)
-        self.assertIn('litro', nota_lts)
+        self.assertEqual(litros, 40000)
+        self.assertEqual(nota_lts, '')
 
         cinco, nota_cinco = precio_unitario_desde_envase(
             'Aceite de motor', 49950, 'Aceite Motor 5W40 5L',
         )
-        self.assertEqual(cinco, 9990)
-        self.assertIn('5 L', nota_cinco)
+        self.assertEqual(cinco, 49950)
+        self.assertEqual(nota_cinco, '')
 
         uno, sin_nota_uno = precio_unitario_desde_envase(
             'Aceite de motor', 12990, 'Aceite Motor Shell Helix 5W40 1L',
@@ -2159,8 +2157,8 @@ class CoberturaPiezasComunesTests(SimpleTestCase):
             hit['precio_clp'],
             hit['nombre_producto'],
         )
-        self.assertEqual(por_litro, 9990)
-        self.assertIn('litro', nota)
+        self.assertEqual(por_litro, 39960)
+        self.assertEqual(nota, '')
 
     def test_cotizacion_7_busca_aceite_por_spec_y_pastillas_sin_trim(self):
         """Cotización 7: el plan largo y 'Frenos Vergara' no son las consultas.
@@ -2276,7 +2274,7 @@ class CoberturaPiezasComunesTests(SimpleTestCase):
         por_litro, _nota = bw.precio_unitario_desde_envase(
             'Aceite de motor', aceite['precio_clp'], aceite['nombre_producto'],
         )
-        self.assertEqual(por_litro, 9990)
+        self.assertEqual(por_litro, 39960)
 
     def test_nota_lista_los_titulos_rechazados(self):
         from mecanimovilapp.apps.ordenes.services.asistente_cotizacion import busqueda_web_repuestos as bw
@@ -2811,10 +2809,8 @@ class CalidadFichaQuote11Tests(SimpleTestCase):
             52650,
             'Aceite Para Motor Liqui Moly Sintético 5w-40 4L',
         )
-        self.assertEqual(unit, 13162)
-        self.assertIn('52.650', nota)
-        self.assertIn('13.162', nota)
-        self.assertIn('4 L', nota)
+        self.assertEqual(unit, 52650)
+        self.assertEqual(nota, '')
         self.assertEqual(bw._tienda_de_ficha(url, ''), 'Repuestos Sergio Escobar')
         self.assertNotEqual(bw._tienda_por_dominio('repuestos.sergioescobar.cl'), 'Repuestos')
         self.assertEqual(

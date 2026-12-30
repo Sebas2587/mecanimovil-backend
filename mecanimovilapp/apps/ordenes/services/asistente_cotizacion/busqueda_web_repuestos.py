@@ -534,6 +534,10 @@ def precio_unitario_desde_envase(nombre: str, precio_ficha: int, titulo: str) ->
     # precio por litro con cantidad 1 cobraba una fracción del bidón.
     if any(k in n for k in ('caja', 'transmision', 'diferencial', 'direccion', 'hidraulic', 'bomba')):
         return precio, ''
+    # El precio de tienda es el del envase enlazado. Dividirlo por litro y
+    # multiplicar por litros cotizados como unidades dejaba montos que no
+    # coinciden con la ficha. La cantidad de envases se calcula aparte.
+    return precio, ''
     litros = litros_envase(titulo)
     if litros < 1.5:
         return precio, ''
