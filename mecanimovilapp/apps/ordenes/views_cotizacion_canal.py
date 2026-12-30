@@ -55,9 +55,11 @@ class CotizacionCanalViewSet(viewsets.ModelViewSet):
     http_method_names = ['get', 'post', 'patch', 'delete', 'head', 'options']
 
     def _taller_contexto(self):
-        taller, _miembro, rol = resolver_contexto_taller(self.request.user)
+        taller, miembro, rol = resolver_contexto_taller(self.request.user)
         if taller is None or rol == 'mecanico':
             raise PermissionDenied('Solo mandante o supervisor pueden gestionar cotizaciones.')
+        if rol == 'supervisor' and not (miembro and miembro.tiene_permiso('cotizaciones')):
+            raise PermissionDenied('No tienes permiso para gestionar cotizaciones.')
         return taller, rol
 
     def _get_conversation(self, conversation_id: int) -> Conversation:
@@ -72,6 +74,10 @@ class CotizacionCanalViewSet(viewsets.ModelViewSet):
         try:
             taller, _rol = self._taller_contexto()
         except PermissionDenied:
+            # Igual que antes: en detalle y acciones sobre un objeto el queryset vacío da 404.
+            # En la lista se mantiene el 403 explícito.
+            if getattr(self, 'action', None) == 'list':
+                raise
             return CotizacionCanal.objects.none()
         qs = CotizacionCanal.objects.filter(taller=taller).select_related(
             'taller',
@@ -1265,15 +1271,19 @@ class CotizacionCanalPlantillaViewSet(viewsets.ModelViewSet):
     http_method_names = ['get', 'post', 'delete', 'head', 'options']
 
     def _taller(self):
-        taller, _miembro, rol = resolver_contexto_taller(self.request.user)
+        taller, miembro, rol = resolver_contexto_taller(self.request.user)
         if taller is None or rol == 'mecanico':
             raise PermissionDenied('Solo mandante o supervisor pueden gestionar plantillas.')
+        if rol == 'supervisor' and not (miembro and miembro.tiene_permiso('cotizaciones')):
+            raise PermissionDenied('No tienes permiso para gestionar plantillas de cotización.')
         return taller
 
     def get_queryset(self):
         try:
             taller = self._taller()
         except PermissionDenied:
+            if getattr(self, 'action', None) == 'list':
+                raise
             return CotizacionCanalPlantilla.objects.none()
         return CotizacionCanalPlantilla.objects.filter(taller=taller)
 

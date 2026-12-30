@@ -69,7 +69,7 @@ def consultar_caja_taller(
 ) -> dict[str, Any]:
     """Consulta ingresos, cobros, reembolsos, margen y servicios más vendidos reales del taller."""
     from mecanimovilapp.apps.ordenes.models import CitaAgendaPersonal, CotizacionCanal, SolicitudServicio
-    from mecanimovilapp.apps.ordenes.services.caja_taller import CajaError, consultar_periodo
+    from mecanimovilapp.apps.ordenes.services.caja_taller import CajaError, consultar_periodo, usuario_puede_acceder_costos
     from mecanimovilapp.apps.usuarios.services.taller_contexto import resolver_contexto_taller
 
     hoy = timezone.localdate()
@@ -176,8 +176,13 @@ def consultar_caja_taller(
             'pendientes_no_sumados_clp': _entero(resumen_caja.get('pendientes_no_sumados_clp')),
             'mano_obra_cobrada_clp': resumen_caja.get('mano_obra_cobrada_clp'),
             'repuestos_cobrados_clp': resumen_caja.get('repuestos_cobrados_clp'),
-            'repuestos_costo_clp': resumen_caja.get('repuestos_costo_clp'),
-            'repuestos_margen_clp': resumen_caja.get('repuestos_margen_clp'),
+            **(
+                {
+                    'repuestos_costo_clp': resumen_caja.get('repuestos_costo_clp'),
+                    'repuestos_margen_clp': resumen_caja.get('repuestos_margen_clp'),
+                }
+                if usuario_puede_acceder_costos(user, taller) else {}
+            ),
             'movimientos_count': movimientos_count,
             'casos_count': casos_caja_count,
         },

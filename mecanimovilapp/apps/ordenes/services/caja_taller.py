@@ -1052,6 +1052,28 @@ def _buckets(desde: date, hasta: date, granularidad: str) -> list[tuple[date, da
     return out
 
 
+def puede_acceder_costos(*, rol, miembro=None, taller=None) -> bool:
+    # Costos internos de caja: dueño y supervisores con permiso de finanzas.
+    if rol == 'mandante':
+        return True
+    if rol != 'supervisor' or miembro is None:
+        return False
+    if miembro.rol != 'supervisor' or not miembro.activo:
+        return False
+    if taller is not None and miembro.taller_id != taller.pk:
+        return False
+    return miembro.tiene_permiso('finanzas')
+
+
+def usuario_puede_acceder_costos(user, taller) -> bool:
+    from mecanimovilapp.apps.usuarios.services.taller_contexto import resolver_contexto_taller
+
+    contexto, miembro, rol = resolver_contexto_taller(user)
+    if contexto is None or taller is None or contexto.pk != taller.pk:
+        return False
+    return puede_acceder_costos(rol=rol, miembro=miembro, taller=taller)
+
+
 def consultar_periodo(
     *,
     taller,
@@ -1131,7 +1153,7 @@ def consultar_periodo(
             'reembolsos_clp': r,
             'neto_clp': n,
         })
-    ver_costos = rol in {'mandante', 'supervisor'}
+    ver_costos = puede_acceder_costos(rol=rol, miembro=miembro, taller=taller)
     casos = _casos_periodo(taller, movimientos, ver_costos=ver_costos)
     
     # Aggregate parts/labor breakdown across all casos for resumen
@@ -1629,9 +1651,13 @@ def _casos_periodo(taller, movimientos, *, ver_costos: bool) -> list[dict]:
                 exigible=exigible if conocido else None,
                 neto=neto_out,
             ))
-        # Add parts/labor breakdown for all roles (not just ver_costos)
+        # Ventas por componente para todos los roles; costos y márgenes solo con permiso.
         cotizacion = cotizaciones_batch.get(key)
-        fila.update(_desglose_partes_labor(cotizacion))
+        desglose = _desglose_partes_labor(cotizacion)
+        if not ver_costos:
+            desglose['repuestos_costo_clp'] = None
+            desglose['repuestos_margen_clp'] = None
+        fila.update(desglose)
         salida.append(fila)
     return salida
 

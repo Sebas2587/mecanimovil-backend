@@ -35,6 +35,8 @@ PERMISOS_SUPERVISOR_KEYS = [
     'agenda',
     'zonas_cobertura',
     'finanzas',
+    'cotizaciones',
+    'cobros',
 ]
 
 
@@ -1992,3 +1994,120 @@ class Notificacion(models.Model):
             data=data,
         )
         return nueva, True
+
+
+class CodigoAccesoEmail(models.Model):
+    """
+    Código OTP de 6 dígitos de un solo uso para iniciar sesión por correo en la app de proveedores.
+    El código nunca se guarda en texto plano; solo su hash HMAC-SHA256 con salt por registro.
+    """
+    email = models.EmailField(db_index=True)
+    usuario = models.ForeignKey(
+        Usuario,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name='codigos_acceso_email',
+    )
+    codigo_hash = models.CharField(max_length=128)
+    salt = models.CharField(max_length=32)
+    intentos = models.PositiveSmallIntegerField(default=0)
+    max_intentos = models.PositiveSmallIntegerField(default=5)
+    creado_en = models.DateTimeField(auto_now_add=True, db_index=True)
+    expira_en = models.DateTimeField(db_index=True)
+    usado_en = models.DateTimeField(null=True, blank=True)
+    invalidado = models.BooleanField(default=False, db_index=True)
+    ip_solicitud = models.GenericIPAddressField(null=True, blank=True)
+
+    class Meta:
+        verbose_name = _('código de acceso por correo')
+        verbose_name_plural = _('códigos de acceso por correo')
+        indexes = [
+            models.Index(fields=['email', 'invalidado', 'expira_en']),
+        ]
+        ordering = ['-creado_en']
+
+    def __str__(self):
+        return f"OTP {self.email} ({self.creado_en:%Y-%m-%d %H:%M})"
+
+
+class InvitacionMiembroTaller(models.Model):
+    """
+    Invitación por correo para sumar un integrante (mecánico o supervisor) al equipo de un taller.
+    El token nunca se guarda en texto plano; solo su hash HMAC-SHA256. Es de un solo uso y expira.
+    """
+    ROL_INVITACION_CHOICES = [
+        ('supervisor', 'Supervisor'),
+        ('mecanico', 'Mecánico'),
+    ]
+    ESTADO_CHOICES = [
+        ('pendiente', 'Pendiente'),
+        ('aceptada', 'Aceptada'),
+        ('revocada', 'Revocada'),
+        ('expirada', 'Expirada'),
+    ]
+
+    taller = models.ForeignKey(
+        Taller,
+        on_delete=models.CASCADE,
+        related_name='invitaciones_equipo',
+    )
+    invitado_por = models.ForeignKey(
+        Usuario,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='invitaciones_equipo_enviadas',
+    )
+    email = models.EmailField(db_index=True)
+    nombre = models.CharField(max_length=150, blank=True, default='')
+    rol = models.CharField(
+        max_length=20,
+        choices=ROL_INVITACION_CHOICES,
+        default='mecanico',
+    )
+    permisos = models.JSONField(default=dict, blank=True)
+    especialidades = models.ManyToManyField(
+        'servicios.CategoriaServicio',
+        related_name='invitaciones_miembro',
+        blank=True,
+    )
+    modalidad_tecnico = models.CharField(
+        max_length=20,
+        choices=MODALIDAD_ATENCION_CHOICES,
+        default='en_taller',
+    )
+    token_hash = models.CharField(max_length=128, unique=True, db_index=True)
+    estado = models.CharField(
+        max_length=20,
+        choices=ESTADO_CHOICES,
+        default='pendiente',
+        db_index=True,
+    )
+    expira_en = models.DateTimeField(db_index=True)
+    aceptada_en = models.DateTimeField(null=True, blank=True)
+    miembro_resultante = models.ForeignKey(
+        MiembroTaller,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='invitaciones',
+    )
+    reenvios = models.PositiveSmallIntegerField(default=0)
+    fecha_creacion = models.DateTimeField(auto_now_add=True)
+    fecha_actualizacion = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = _('invitación de miembro de taller')
+        verbose_name_plural = _('invitaciones de miembros de taller')
+        indexes = [
+            models.Index(fields=['taller', 'estado', 'email']),
+        ]
+        ordering = ['-fecha_creacion']
+
+    def __str__(self):
+        return f"Invitación {self.email} ({self.rol}) -> {self.taller.nombre} [{self.estado}]"
+
+    @property
+    def esta_expirada(self) -> bool:
+        return timezone.now() >= self.expira_en
