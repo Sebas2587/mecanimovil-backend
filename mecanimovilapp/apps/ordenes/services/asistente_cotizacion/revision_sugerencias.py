@@ -82,7 +82,8 @@ def aplicar_pedido_y_sugerencias(
     reps = [dict(rep) for rep in (data.get('repuestos') or []) if isinstance(rep, dict)]
     if not _toca_embrague(pedido) and not _toca_embrague(_nombres(reps)):
         for rep in reps:
-            _marcar_pedido(rep)
+            if rep.get('origen') != ORIGEN_SUGERENCIA:
+                _marcar_pedido(rep)
         from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.comprension_pedido import (
             piezas_del_pedido,
         )
@@ -129,7 +130,16 @@ def aplicar_pedido_y_sugerencias(
         if _ya(reps, nombre):
             continue
         reps.append(_linea(nombre, origen=ORIGEN_PEDIDO, motivo='', estado=ESTADO_ACEPTADA))
+    sugerencias_ia = [
+        dict(r) for r in reps
+        if r.get('origen') == ORIGEN_SUGERENCIA
+        and str(r.get('estado_sugerencia') or ESTADO_PENDIENTE) == ESTADO_PENDIENTE
+        and str(r.get('motivo_sugerencia') or '').strip()
+    ]
     reps = _aplicar_composicion_kit(reps, pedidos, quitar_no_pedidos=True)
+    for sug in sugerencias_ia:
+        if not _ya(reps, str(sug.get('nombre') or '')):
+            reps.append(sug)
     from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.explicacion_y_plan import (
         deduplicar_mano_obra_lineas,
         deduplicar_repuestos,
@@ -705,10 +715,29 @@ def _faenas(data: dict, pedido: str, pedidos: list[str]) -> list[dict]:
         if previas and str(previas[0].get('id') or '').strip():
             faena['id'] = previas[0]['id']
         return [faena]
+    from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.explicacion_y_plan import (
+        clave_canonica_mano_obra,
+        deduplicar_mano_obra_lineas,
+    )
+
+    def _buscar_match_faena(titulo: str, usados_ids: set[int]) -> dict | None:
+        clave_t = clave_canonica_mano_obra({'nombre': titulo})
+        if clave_t:
+            for lin in previas:
+                if id(lin) in usados_ids:
+                    continue
+                if clave_canonica_mano_obra(lin) == clave_t:
+                    return lin
+        return _linea_parecida(previas, titulo, usados_ids)
+
     salida = []
-    usados = set()
+    usados: set[int] = set()
+    claves_salida: set[str] = set()
     for titulo in _titulos_faena(manos, pedidos):
-        match = _linea_parecida(previas, titulo, usados)
+        clave_t = clave_canonica_mano_obra({'nombre': titulo})
+        if clave_t and clave_t in claves_salida:
+            continue
+        match = _buscar_match_faena(titulo, usados)
         monto = int(match.get('monto_clp') or 0) if match else 0
         if match is not None:
             usados.add(id(match))
@@ -719,8 +748,17 @@ def _faenas(data: dict, pedido: str, pedidos: list[str]) -> list[dict]:
             'estado_sugerencia': ESTADO_ACEPTADA,
             'motivo_sugerencia': '',
         }
-        if match and match.get('id'):
-            fila['id'] = match['id']
+        if clave_t:
+            fila['identidad_clave'] = clave_t
+            claves_salida.add(clave_t)
+        if match:
+            for k_extra in (
+                'id', 'horas_estimadas', 'tarifa_hora_clp',
+                'origen_tarifa', 'explicacion_mano_obra', 'solape_aplicado',
+                'mano_obra_faltante_modelo',
+            ):
+                if match.get(k_extra) not in (None, ''):
+                    fila[k_extra] = match[k_extra]
         salida.append(fila)
     if salida and sum(int(f.get('monto_clp') or 0) for f in salida) == 0:
         lump = int(data.get('mano_obra_clp') or 0) or sum(int(lin.get('monto_clp') or 0) for lin in previas)
@@ -731,15 +769,35 @@ def _faenas(data: dict, pedido: str, pedidos: list[str]) -> list[dict]:
     )
 
     for titulo in faenas_de(pedido, []):
-        if titulo not in [fila['nombre'] for fila in salida]:
-            salida.append({
-                'nombre': titulo,
-                'monto_clp': 0,
-                'origen': ORIGEN_PEDIDO,
-                'estado_sugerencia': ESTADO_ACEPTADA,
-                'motivo_sugerencia': '',
-            })
-    return salida or previas
+        clave_t = clave_canonica_mano_obra({'nombre': titulo})
+        if clave_t and clave_t in claves_salida:
+            continue
+        if titulo in [fila['nombre'] for fila in salida]:
+            continue
+        match = _buscar_match_faena(titulo, usados)
+        monto = int(match.get('monto_clp') or 0) if match else 0
+        if match is not None:
+            usados.add(id(match))
+        fila = {
+            'nombre': titulo,
+            'monto_clp': monto,
+            'origen': ORIGEN_PEDIDO,
+            'estado_sugerencia': ESTADO_ACEPTADA,
+            'motivo_sugerencia': '',
+        }
+        if clave_t:
+            fila['identidad_clave'] = clave_t
+            claves_salida.add(clave_t)
+        if match:
+            for k_extra in (
+                'id', 'horas_estimadas', 'tarifa_hora_clp',
+                'origen_tarifa', 'explicacion_mano_obra', 'solape_aplicado',
+                'mano_obra_faltante_modelo',
+            ):
+                if match.get(k_extra) not in (None, ''):
+                    fila[k_extra] = match[k_extra]
+        salida.append(fila)
+    return deduplicar_mano_obra_lineas(salida) or previas
 
 
 def _titulos_faena(manos: list[str], pedidos: list[str]) -> list[str]:
@@ -1222,3 +1280,88 @@ def _norm(texto: str) -> str:
     plano = ''.join(ch for ch in plano if unicodedata.category(ch) != 'Mn')
     plano = re.sub(r'[^a-z0-9]+', ' ', plano.lower())
     return re.sub(r'\s+', ' ', plano).strip()
+
+
+def depurar_dudas_post_enriquecimiento(contenido: dict[str, Any], pedido: str = '') -> dict[str, Any]:
+    """Recalcula dudas y especificaciones pendientes DESPUÉS del enriquecimiento web y deduplicación.
+
+    Evita contradicciones como preguntar "No hay precio de tienda para Pastillas..."
+    cuando la búsqueda web ya encontró precio y enlace verificable, y limpia
+    especificacion_pendiente en piezas ya resueltas con ficha de tienda.
+    """
+    if not isinstance(contenido, dict):
+        return contenido
+    reps = [r for r in (contenido.get('repuestos') or []) if isinstance(r, dict)]
+    servicios = [l for l in (contenido.get('servicios_lineas') or []) if isinstance(l, dict)]
+
+    # Limpiar especificacion_pendiente cuando la pieza ya tiene ficha con URL y precio verificado
+    # (salvo fluidos donde viscosidad/norma sí requiere confirmación del taller).
+    for rep in reps:
+        url = str(rep.get('url_producto') or '').strip()
+        precio = int(rep.get('precio_unitario_clp') or 0)
+        nom_norm = _norm(str(rep.get('nombre') or ''))
+        es_fluido = any(k in nom_norm for k in ('aceite', 'liquido', 'refrigerante', 'coolant', 'valvulina'))
+        if url and precio > 0 and not es_fluido and rep.get('especificacion_pendiente'):
+            rep['especificacion_pendiente'] = False
+
+    dudas_nuevas: list[dict[str, Any]] = []
+    kit_visto = _linea_kit(reps)
+    if _baja_la_caja(pedido, _piezas_pedidas(pedido)) and not _kit_tiene_ficha(kit_visto):
+        dudas_nuevas.append({
+            'id': 'kit-composicion',
+            'texto': (
+                'No se confirmó en ficha si el kit incluye disco, prensa y rodamiento de empuje; '
+                'verifica antes de comprar.'
+            ),
+            'confirmada': False,
+            'bloqueante': False,
+        })
+
+    for rep in reps:
+        if not linea_cuenta_en_total(rep):
+            continue
+        nombre = str(rep.get('nombre') or '').strip()
+        precio = int(rep.get('precio_unitario_clp') or 0)
+        url = str(rep.get('url_producto') or '').strip()
+        if precio <= 0:
+            dudas_nuevas.append({
+                'id': f'precio-{_norm(nombre).replace(" ", "-")}'[:48],
+                'texto': f'No hay precio de tienda para {nombre}. Ingrésalo antes de enviar.',
+                'confirmada': False,
+                'bloqueante': False,
+            })
+        elif not url and (rep.get('precio_por_confirmar') or rep.get('precio_a_consultar') or _precio_es_estimado(rep)):
+            origen_txt = str(rep.get('origen_precio') or 'estimación sin enlace de tienda').replace('_', ' ')
+            dudas_nuevas.append({
+                'id': f'precio-estimado-{_norm(nombre).replace(" ", "-")}'[:48],
+                'texto': (
+                    f'{nombre}: monto referencial por confirmar ({origen_txt}, sin enlace verificable de tienda).'
+                ),
+                'confirmada': False,
+                'bloqueante': False,
+            })
+
+    for lin in servicios:
+        if str(lin.get('origen') or '') == 'sugerencia' and str(lin.get('estado_sugerencia') or '') != 'aceptada':
+            continue
+        if lin.get('precio_pendiente') or int(lin.get('monto_clp') or 0) <= 0:
+            nombre = str(lin.get('nombre') or 'Mano de obra').strip()
+            dudas_nuevas.append({
+                'id': f'mo-pendiente-{_norm(nombre).replace(" ", "-")}'[:48],
+                'texto': f'Mano de obra pendiente por confirmar para {nombre}.',
+                'confirmada': False,
+                'bloqueante': False,
+            })
+
+    vistos: set[str] = set()
+    unicas: list[dict[str, Any]] = []
+    for d in dudas_nuevas:
+        if d['id'] in vistos:
+            continue
+        vistos.add(d['id'])
+        unicas.append(d)
+
+    out = dict(contenido)
+    out['repuestos'] = reps
+    out['dudas'] = unicas
+    return out
