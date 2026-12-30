@@ -1439,17 +1439,40 @@ class ActualizarFotoPerfilView(APIView):
                     status=status.HTTP_400_BAD_REQUEST
                 )
             
-            # Guardar la foto de perfil
-            usuario.foto_perfil = uploaded_file
-            usuario.save()
-            
+            from django.db import transaction
+
+            with transaction.atomic():
+                # Solo el dueño cambia la foto del proveedor. El taller tiene prioridad
+                # sobre el mecánico legacy, igual que en EstadoProveedorView.
+                proveedor = Taller.objects.select_for_update().filter(usuario=usuario).first()
+                if proveedor is None:
+                    proveedor = MecanicoDomicilio.objects.select_for_update().filter(usuario=usuario).first()
+
+                if proveedor is not None:
+                    # Fuente de verdad del proveedor: el campo que lee el perfil.
+                    proveedor.foto_perfil = uploaded_file
+                    proveedor.save(update_fields=['foto_perfil', 'ultima_actualizacion'])
+                    # Compatibilidad con quienes leen la foto del usuario.
+                    usuario.foto_perfil = proveedor.foto_perfil.name
+                else:
+                    # Integrantes del equipo y usuarios sin proveedor: foto personal.
+                    usuario.foto_perfil = uploaded_file
+                usuario.save(update_fields=['foto_perfil'])
+
             print(f"✅ Foto de perfil actualizada exitosamente para usuario: {usuario.username}")
-            
+
+            # Se conservan los archivos anteriores, que pueden seguir en uso.
+            foto = proveedor.foto_perfil if proveedor is not None else usuario.foto_perfil
+            url = get_image_url(foto, request)
             return Response(
-                {"message": "Foto de perfil actualizada exitosamente"},
+                {
+                    "message": "Foto de perfil actualizada exitosamente",
+                    "foto_perfil": url,
+                    "foto_perfil_url": url,
+                },
                 status=status.HTTP_200_OK
             )
-            
+
         except Exception as e:
             print(f"❌ Error actualizando foto de perfil: {e}")
             return Response(
