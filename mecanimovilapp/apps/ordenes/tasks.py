@@ -863,6 +863,33 @@ def buscar_precios_web_cotizacion_task(self, cotizacion_id: int):
         )
 
         nombres = [str(r.get('nombre') or '').strip() for r in candidatos if str(r.get('nombre') or '').strip()]
+        # Requerimiento del vehículo con fuente citada, antes de buscar el producto.
+        try:
+            from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.requerimiento_vehiculo import (
+                resolver_requerimientos,
+            )
+
+            _meta_req = dict(cot.metadata or {})
+            _conteo_req = resolver_requerimientos(
+                list(cot.repuestos or []),
+                vehiculo={
+                    'marca': cot.vehiculo_marca or '',
+                    'modelo': cot.vehiculo_modelo or '',
+                    'anio': cot.vehiculo_anio or '',
+                    'motor': ' '.join(x for x in (cot.tipo_motor or '', cot.vehiculo_cilindraje or '') if x),
+                    'cilindraje': cot.vehiculo_cilindraje or '',
+                },
+                metadata=_meta_req,
+                pedido=' '.join(x for x in (cot.servicio_nombre or '', cot.descripcion_problema or '') if x),
+                t_inicio=_t_inicio_tarea,
+            )
+            cot.metadata = _meta_req
+            logger.info(
+                'buscar_precios_web_cotizacion_task(%s): requerimiento vehiculo busquedas=%s lecturas=%s %s',
+                cotizacion_id, _conteo_req.get('busquedas'), _conteo_req.get('lecturas'), _conteo_req.get('omitido') or '',
+            )
+        except Exception:
+            logger.exception('requerimiento del vehiculo cot=%s', cotizacion_id)
         especificaciones = {}
         bandas_min: dict[str, int] = {}
         bandas_max: dict[str, int] = {}
@@ -901,6 +928,9 @@ def buscar_precios_web_cotizacion_task(self, cotizacion_id: int):
                 extra = f'{extra} {comentario}'.strip()
             if extra:
                 especificaciones[nombre_linea] = extra[:200]
+            req_txt = str(linea.get('especificacion_requerida') or '').strip()
+            if req_txt:
+                especificaciones[nombre_linea] = (req_txt + ' ' + especificaciones.get(nombre_linea, '')).strip()[:200]
         faltantes, cache_hits = nombres_sin_cache_vigente(
             nombres,
             marca_vehiculo=cot.vehiculo_marca or '',
@@ -1148,6 +1178,14 @@ def buscar_precios_web_cotizacion_task(self, cotizacion_id: int):
                                 f'{litros_ya:g}' if litros_ya else 0,
                                 rep.get('precio_unitario_clp') or 0,
                             )
+                    # El enrich ya escribió la ficha: igual se guardan las
+                    # alternativas de la búsqueda para combinar envases.
+                    if isinstance(ya, dict) and isinstance(ya.get('alternativas_busqueda'), list) and ya['alternativas_busqueda']:
+                        rep = dict(rep)
+                        rep['alternativas_busqueda'] = [
+                            alt for alt in ya['alternativas_busqueda'] if isinstance(alt, dict)
+                        ][:8]
+                        reps_enriquecidos[i] = rep
                     continue
                 from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.busqueda_web_repuestos import (
                     _precio_plausible_para_linea,
@@ -1278,6 +1316,10 @@ def buscar_precios_web_cotizacion_task(self, cotizacion_id: int):
                     next_rep['motivo_seleccion'] = motivo_tienda[:300]
                 if hit.get('nombre_producto'):
                     next_rep['nombre_producto'] = str(hit['nombre_producto'])[:200]
+                if isinstance(hit.get('alternativas_busqueda'), list) and hit['alternativas_busqueda']:
+                    next_rep['alternativas_busqueda'] = [
+                        alt for alt in hit['alternativas_busqueda'] if isinstance(alt, dict)
+                    ][:8]
                 if isinstance(hit.get('candidatos_envase'), list) and hit['candidatos_envase']:
                     next_rep['candidatos_envase'] = [
                         cand for cand in hit['candidatos_envase'] if isinstance(cand, dict)
@@ -1487,20 +1529,6 @@ def buscar_precios_web_cotizacion_task(self, cotizacion_id: int):
         )
 
         cot.repuestos = aplicar_techo_ia_en_repuestos(list(cot.repuestos or []))
-        from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.enriquecer_repuestos import (
-            aplicar_cantidad_aceite_motor,
-        )
-
-        cot.repuestos = [
-            aplicar_cantidad_aceite_motor(
-                r,
-                marca=cot.vehiculo_marca or '',
-                modelo=cot.vehiculo_modelo or '',
-                cilindraje=cot.vehiculo_cilindraje or '',
-                tipo_motor=cot.tipo_motor or '',
-            ) if isinstance(r, dict) else r
-            for r in (cot.repuestos or [])
-        ]
         from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.busqueda_web_repuestos import (
             aplicar_cantidad_envase,
         )
@@ -1545,6 +1573,59 @@ def buscar_precios_web_cotizacion_task(self, cotizacion_id: int):
                 exc_info=True,
             )
         
+        # Segunda pasada: líneas cuyo producto resultó vendido por volumen y aún
+        # no tienen requerimiento. Usa la caché; no agrega otra búsqueda si ya hubo una.
+        try:
+            from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.requerimiento_vehiculo import (
+                resolver_requerimientos,
+            )
+
+            _meta_req = dict(cot.metadata or {})
+            resolver_requerimientos(
+                list(cot.repuestos or []),
+                vehiculo={
+                    'marca': cot.vehiculo_marca or '',
+                    'modelo': cot.vehiculo_modelo or '',
+                    'anio': cot.vehiculo_anio or '',
+                    'motor': ' '.join(x for x in (cot.tipo_motor or '', cot.vehiculo_cilindraje or '') if x),
+                    'cilindraje': cot.vehiculo_cilindraje or '',
+                },
+                metadata=_meta_req,
+                pedido=' '.join(x for x in (cot.servicio_nombre or '', cot.descripcion_problema or '') if x),
+                t_inicio=_t_inicio_tarea,
+            )
+            cot.metadata = _meta_req
+        except Exception:
+            logger.exception('requerimiento del vehiculo (2) cot=%s', cotizacion_id)
+
+        # Precio de tienda verificado contra la ficha enlazada, envases según los
+        # litros con respaldo y margen del taller una sola vez.
+        try:
+            from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.precio_tienda_verificado import (
+                normalizar_linea_tienda,
+            )
+
+            _margen_taller = getattr(cot.taller, 'margen_ganancia_pct', None) if cot.taller_id else None
+            _pedido_txt = ' '.join(
+                x for x in (cot.servicio_nombre or '', cot.descripcion_problema or '') if x
+            )
+            cot.repuestos = [
+                normalizar_linea_tienda(
+                    r, pedido=_pedido_txt, margen_pct=float(_margen_taller) if _margen_taller else None,
+                    vehiculo={
+                        'marca': cot.vehiculo_marca or '',
+                        'modelo': cot.vehiculo_modelo or '',
+                        'anio': cot.vehiculo_anio or '',
+                        'motor': ' '.join(x for x in (cot.tipo_motor or '', cot.vehiculo_cilindraje or '') if x),
+                        'cilindraje': cot.vehiculo_cilindraje or '',
+                    },
+                    metadata_requerimientos=dict(cot.metadata or {}),
+                ) if isinstance(r, dict) else r
+                for r in (cot.repuestos or [])
+            ]
+        except Exception:
+            logger.exception('verificar precio de tienda cot=%s', cotizacion_id)
+
         aplicar_totales_cotizacion(cot)
         _abortar_si_cancelada()
         # La mano de obra vive en metadata.servicios_lineas: si el taller la editó
@@ -1557,6 +1638,10 @@ def buscar_precios_web_cotizacion_task(self, cotizacion_id: int):
         for _k in ('completitud', 'completitud_segundo_plano', 'dudas'):
             if _k in _meta_ahora and _k not in meta:
                 meta[_k] = _meta_ahora[_k]
+        for _k in ('requerimientos_vehiculo', 'requerimientos_busquedas', 'requerimientos_paginas'):
+            _actual_req = cot.metadata or {}
+            if isinstance(_actual_req, dict) and _k in _actual_req:
+                meta[_k] = _actual_req[_k]
         if _meta_ahora.get('servicios_lineas'):
             _mo = 0
             for _l in _meta_ahora['servicios_lineas']:

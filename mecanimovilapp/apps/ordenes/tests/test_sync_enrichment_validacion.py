@@ -232,7 +232,7 @@ class SyncEnrichmentValidacionTestCase(TestCase):
         aceite = out[0]
         self.assertEqual(aceite.get('proveedor_nombre'), 'TodoAuto')
         self.assertEqual(aceite.get('nombre_producto'), 'Aceite 5W40 4L')
-        self.assertEqual(aceite.get('precio_unitario_clp'), 9990)
+        self.assertEqual(aceite.get("precio_unitario_clp"), 39960)  # precio del envase, sin dividir por litro
         self.assertNotIn('Bomba', aceite.get('nombre_producto') or '')
         self.assertNotEqual(aceite.get('precio_unitario_clp'), 62991)
         bomba.refresh_from_db()
@@ -506,8 +506,8 @@ class SyncEnrichmentValidacionTestCase(TestCase):
         )
         aceite = out[0]
         self.assertEqual(aceite.get('proveedor_nombre'), 'TodoAuto')
-        self.assertEqual(aceite.get('precio_unitario_clp'), 9990)
-        self.assertIn('litro', (aceite.get('comentario') or '').lower())
+        self.assertEqual(aceite.get("precio_unitario_clp"), 39960)  # precio del envase, sin dividir por litro
+        self.assertNotIn('por litro', (aceite.get('comentario') or '').lower())
 
     def test_mejor_hit_no_prueba_el_aceite_contra_las_pastillas(self):
         from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.enriquecer_repuestos import (

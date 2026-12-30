@@ -113,9 +113,7 @@ def _precio_en_unidad(rep: dict, monto: int, titulo: str) -> tuple[int, str]:
                 f'Se cotiza ${unit:,} por unidad.'
             ).replace(',', '.')
             return unit, nota
-    unit, nota = precio_unitario_desde_envase(nombre, monto, titulo)
-    if nota and unit > 0:
-        return unit, nota
+    # El precio guardado ya es el del envase. No se divide por litros al mostrarlo.
     return monto, ''
 
 

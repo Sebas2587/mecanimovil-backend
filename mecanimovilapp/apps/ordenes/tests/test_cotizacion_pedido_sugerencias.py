@@ -165,8 +165,8 @@ class PedidoClutchLCKS17Tests(TestCase):
             32000,
             'Bidón 4 litros 5W30',
         )
-        self.assertEqual(por_litro, 8000)
-        self.assertIn('litro', nota_motor)
+        self.assertEqual(por_litro, 32000)  # precio del envase, sin dividir
+        self.assertEqual(nota_motor, '')
 
 
 @override_settings(ASISTENTE_COTIZACION_IA_ENABLED=True, CACHES=_CACHE_LOCAL)

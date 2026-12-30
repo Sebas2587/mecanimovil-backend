@@ -511,67 +511,6 @@ def _es_linea_aceite_motor(nombre: str) -> bool:
     return True
 
 
-def _es_bravo_14_tjet(
-    modelo: str = '',
-    tipo_motor: str = '',
-    cilindraje: str = '',
-) -> bool:
-    """Bravo II 1.4 T-Jet. Un Bravo sin T-Jet, o un 1.6, no usa esta capacidad."""
-    from .busqueda_web_repuestos import _bravo_tjet
-
-    if not _bravo_tjet(modelo, tipo_motor):
-        return False
-    cil = _norm(cilindraje)
-    if not cil:
-        return True
-    return '1 4' in f' {cil} ' or cil in ('14', '1400', '1400cc')
-
-
-def cantidad_aceite_segun_motor(
-    nombre: str,
-    *,
-    marca: str = '',
-    modelo: str = '',
-    cilindraje: str = '',
-    tipo_motor: str = '',
-) -> int | None:
-    """Litros de servicio de este motor. None si no hay ficha de capacidad.
-
-    Fiat Bravo 1.4 T-Jet: el cárter con filtro lleva unos 3,5 L y el
-    llenado de taller es 4 L. El envase de la ficha (1 L, 4 L, 5 L) no entra.
-    """
-    del marca
-    if not _es_linea_aceite_motor(nombre):
-        return None
-    if not _es_bravo_14_tjet(modelo, tipo_motor, cilindraje):
-        return None
-    return 4
-
-
-def aplicar_cantidad_aceite_motor(
-    rep: dict[str, Any],
-    *,
-    marca: str = '',
-    modelo: str = '',
-    cilindraje: str = '',
-    tipo_motor: str = '',
-) -> dict[str, Any]:
-    """Deja la cantidad del aceite en la capacidad del motor, no en el bidón."""
-    if not isinstance(rep, dict):
-        return rep
-    litros = cantidad_aceite_segun_motor(
-        str(rep.get('nombre') or ''),
-        marca=marca,
-        modelo=modelo,
-        cilindraje=cilindraje,
-        tipo_motor=tipo_motor,
-    )
-    if litros is None:
-        return rep
-    rep['cantidad'] = litros
-    return rep
-
-
 def _titulo_es_otra_pieza_de_aceite(titulo: str) -> bool:
     n = _norm(titulo)
     if not n:
@@ -2685,13 +2624,6 @@ def enriquecer_repuestos_cotizacion(
         if not isinstance(rep, dict):
             continue
         next_rep = dict(rep)
-        aplicar_cantidad_aceite_motor(
-            next_rep,
-            marca=marca_vehiculo,
-            modelo=modelo_vehiculo,
-            cilindraje=cilindraje,
-            tipo_motor=tipo_motor,
-        )
         # Descarta proveedor falso del maestro global (nunca es fuente del taller).
         if _norm(str(next_rep.get('proveedor_nombre') or '')) in (
             'catalogo mecanimovil', 'catálogo mecanimovil',
@@ -2879,6 +2811,17 @@ def enriquecer_repuestos_cotizacion(
 
         # Thin layer: apply taller's configured margin if cost is known and margin is set
         aplicar_margen_taller(next_rep, taller)
+        if str(next_rep.get('url_producto') or '').strip() and str(next_rep.get('fuente_marketplace') or '') == 'web':
+            from .precio_tienda_verificado import normalizar_linea_tienda
+
+            _m = getattr(taller, 'margen_ganancia_pct', None) if taller is not None else None
+            try:
+                _m = float(_m) if _m is not None else None
+            except (TypeError, ValueError):
+                _m = None
+            next_rep = normalizar_linea_tienda(
+                next_rep, pedido=servicio_nombre or '', margen_pct=_m, verificar=False,
+            )
 
         out.append(next_rep)
     return out

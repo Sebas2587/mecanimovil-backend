@@ -523,7 +523,7 @@ def _litros_texto(texto: Any) -> float:
 
 
 def precio_unitario_desde_envase(nombre: str, precio_ficha: int, titulo: str) -> tuple[int, str]:
-    """Un bidón de 4 L no es el precio de 1 L. El aceite se cotiza por litro."""
+    """El precio de tienda es el del envase enlazado; no se divide por litros."""
     precio = int(precio_ficha or 0)
     if precio <= 0:
         return precio, ''
@@ -534,17 +534,10 @@ def precio_unitario_desde_envase(nombre: str, precio_ficha: int, titulo: str) ->
     # precio por litro con cantidad 1 cobraba una fracción del bidón.
     if any(k in n for k in ('caja', 'transmision', 'diferencial', 'direccion', 'hidraulic', 'bomba')):
         return precio, ''
-    litros = litros_envase(titulo)
-    if litros < 1.5:
-        return precio, ''
-    por_litro = max(1, int(round(precio / litros)))
-    litros_txt = f'{litros:g}'
-    nota = (
-        f'La ficha es un envase de {litros_txt} L a ${precio:,} CLP. '
-        f'Se cotiza ${por_litro:,} por litro.'
-    ).replace(',', '.')
-    return por_litro, nota
-
+    # El precio de tienda es el del envase enlazado. Dividirlo por litro y
+    # multiplicar por litros cotizados como unidades dejaba montos que no
+    # coinciden con la ficha. La cantidad de envases se calcula aparte.
+    return precio, ''
 
 _RE_PACK = re.compile(
     r'(?:juego|set|pack|kit)\s+de\s+(\d{1,2})(?!\d)'
@@ -4384,6 +4377,34 @@ def _buscar_repuestos_web_tavily(
                 tipo_motor=tipo_motor,
                 cilindraje=cilindraje,
             )
+        # Alternativas de la misma búsqueda: otras fichas de la misma tienda y
+        # otras tiendas para la misma línea. Se verifican después contra su ficha.
+        for clave_h, hit in (hits or {}).items():
+            if not isinstance(hit, dict) or not hit.get('url'):
+                continue
+            nombre_h = str(hit.get('nombre_buscado') or '')
+            cands = candidatos_por_nombre.get(nombre_h) or []
+            if not cands:
+                for nom_c, lista_c in candidatos_por_nombre.items():
+                    if _clave_fuzzy(nom_c) == clave_h or _clave_fuzzy(nom_c) == _clave_fuzzy(nombre_h):
+                        cands = lista_c
+                        break
+            alts = []
+            for c in cands:
+                u = str((c or {}).get('url') or '')
+                if not u or u == hit.get('url') or u in rechazadas:
+                    continue
+                pr = _precio_de_candidato(c, nombre_h)
+                alts.append({
+                    'nombre_producto': str(c.get('title') or '')[:200],
+                    'precio_unitario_clp': int(pr or 0),
+                    'url': u,
+                    'tienda': _tienda_de_ficha(u, str(c.get('title') or '')),
+                })
+                if len(alts) >= 8:
+                    break
+            if alts:
+                hit['alternativas_busqueda'] = alts
         return hits
 
     from .razonar_pedido import consulta_de, es_escasa

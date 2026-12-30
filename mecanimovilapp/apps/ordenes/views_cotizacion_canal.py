@@ -754,6 +754,35 @@ class CotizacionCanalViewSet(viewsets.ModelViewSet):
         self._persistir_repuestos_y_totales(cotizacion)
         return Response({'cotizacion': CotizacionCanalSerializer(cotizacion).data})
 
+    @action(detail=True, methods=['post'], url_path='definir-litros-requeridos')
+    def definir_litros_requeridos(self, request, pk=None):
+        """El taller escribe los litros que requiere el vehiculo. Recalcula envases y total."""
+        from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.precio_tienda_verificado import (
+            recalcular_con_litros_taller,
+        )
+
+        cotizacion = self.get_object()
+        rid = str(request.data.get('repuesto_id') or '')
+        try:
+            litros = float(str(request.data.get('litros') or '').replace(',', '.'))
+        except (TypeError, ValueError):
+            litros = 0
+        if not (0 < litros <= 30):
+            raise ValidationError({'litros': 'Indica los litros requeridos.'})
+        reps = list(cotizacion.repuestos or [])
+        margen = getattr(cotizacion.taller, 'margen_ganancia_pct', None) if cotizacion.taller_id else None
+        found = False
+        for i, r in enumerate(reps):
+            if isinstance(r, dict) and str(r.get('id') or '') == rid:
+                reps[i] = recalcular_con_litros_taller(dict(r), litros, margen_pct=float(margen) if margen else None)
+                found = True
+                break
+        if not found:
+            raise ValidationError({'repuesto_id': 'No se encontro el repuesto en la cotizacion.'})
+        cotizacion.repuestos = reps
+        self._persistir_repuestos_y_totales(cotizacion)
+        return Response({'cotizacion': CotizacionCanalSerializer(cotizacion).data})
+
     @action(detail=True, methods=['post'], url_path='definir-especificacion')
     def definir_especificacion(self, request, pk=None):
         from mecanimovilapp.apps.ordenes.serializers_proveedor_repuestos import (

@@ -234,6 +234,9 @@ class WebEnrichmentRealPathTestCase(TestCase):
         ), patch(
             'mecanimovilapp.apps.ordenes.services.asistente_cotizacion.busqueda_web_repuestos.buscar_repuestos_web',
             side_effect=_vacio,
+        ), patch(
+            'mecanimovilapp.apps.ordenes.services.asistente_cotizacion.busqueda_web_repuestos._leer_html_fichas',
+            return_value={},  # la ficha enlazada no se lee: no depende de la red
         ), self.assertLogs('mecanimovilapp.apps.ordenes.tasks', level='INFO') as logs:
             result = buscar_precios_web_cotizacion_task(cot.id)
 
@@ -266,7 +269,7 @@ class WebEnrichmentRealPathTestCase(TestCase):
         self.assertEqual(por_id['rep-aceite']['certeza'], 'asumido')
         self.assertEqual(por_id['rep-aceite']['motivo_seleccion'], nota_indra)
         self.assertNotIn('Se buscó', por_id['rep-aceite']['motivo_seleccion'])
-        self.assertEqual(por_id['rep-filtro']['precio_unitario_clp'], 10990)
+        self.assertEqual(por_id['rep-filtro']['precio_unitario_clp'], 10990)  # ficha no leida en la prueba: se conserva y queda por confirmar
         self.assertEqual(por_id['rep-filtro']['proveedor_nombre'], 'TodoAuto')
         self.assertEqual(por_id['rep-filtro']['casa_repuesto_nombre'], 'Indra')
         self.assertEqual(por_id['rep-filtro']['referencia_tienda'], 'TodoAuto')
@@ -296,6 +299,9 @@ class WebEnrichmentRealPathTestCase(TestCase):
         ), patch(
             'mecanimovilapp.apps.ordenes.services.asistente_cotizacion.busqueda_web_repuestos.buscar_repuestos_web',
             side_effect=_reintento_vacio,
+        ), patch(
+            'mecanimovilapp.apps.ordenes.services.asistente_cotizacion.busqueda_web_repuestos._leer_html_fichas',
+            return_value={},
         ):
             buscar_precios_web_cotizacion_task(cot.id)
 
@@ -324,7 +330,7 @@ class WebEnrichmentRealPathTestCase(TestCase):
         self.assertEqual(por_id['rep-pastillas']['precio_unitario_clp'], 70000)
         self.assertEqual(por_id['rep-aceite']['precio_unitario_clp'], 42000)
         self.assertIn('No pudimos consultar tiendas', por_id['rep-aceite']['motivo_seleccion'])
-        self.assertEqual(por_id['rep-filtro']['precio_unitario_clp'], 10990)
+        self.assertEqual(por_id['rep-filtro']['precio_unitario_clp'], 10990)  # ficha no leida en la prueba: se conserva y queda por confirmar
         self.assertEqual(por_id['rep-filtro']['proveedor_nombre'], 'TodoAuto')
         self.assertNotIn('No pudimos consultar tiendas', por_id['rep-filtro'].get('motivo_seleccion') or '')
 
@@ -420,7 +426,7 @@ class WebEnrichmentRealPathTestCase(TestCase):
         self.assertNotIn('Se buscó', por_id['rep-pastillas']['motivo_seleccion'])
         self.assertNotIn('Juego completo', por_id['rep-pastillas']['motivo_seleccion'])
         self.assertIn('Juego completo', por_id['rep-pastillas'].get('comentario') or '')
-        self.assertEqual(por_id['rep-aceite']['precio_unitario_clp'], 9990)
+        self.assertEqual(por_id['rep-aceite']['precio_unitario_clp'], 39960)
         self.assertEqual(por_id['rep-aceite']['proveedor_nombre'], 'TodoAuto')
         self.assertNotIn('Bomba', por_id['rep-aceite'].get('nombre_producto') or '')
         self.assertNotEqual(por_id['rep-aceite']['precio_unitario_clp'], 62991)
@@ -561,24 +567,24 @@ class WebEnrichmentRealPathTestCase(TestCase):
         self.assertTrue(result.get('ok'))
         cot.refresh_from_db()
         aceite = next(r for r in cot.repuestos if r.get('id') == 'rep-aceite')
-        self.assertEqual(aceite.get('precio_unitario_clp'), 13162)
+        self.assertEqual(aceite.get('precio_unitario_clp'), 52650)
         self.assertEqual(aceite.get('nombre'), 'Aceite de motor Liqui Moly')
         self.assertNotEqual(aceite.get('nombre'), 'Aceite de motor Liqui')
         self.assertEqual(aceite.get('proveedor_nombre'), 'Repuestos Sergio Escobar')
         self.assertEqual(aceite.get('casa_repuesto_nombre'), 'Indra')
         self.assertTrue(aceite.get('precio_a_consultar'))
         self.assertEqual(aceite.get('referencia_tienda'), 'Repuestos Sergio Escobar')
-        self.assertEqual(aceite.get('precio_referencia_clp'), 13162)
+        self.assertEqual(aceite.get('precio_referencia_clp'), 52650)  # referencia = precio del envase
         self.assertEqual(
             aceite.get('motivo_seleccion'),
-            'Indra (especialista Fiat): consulta disponibilidad y precio. Referencia: Repuestos Sergio Escobar $13.162.',
+            'Indra (especialista Fiat): consulta disponibilidad y precio. Referencia: Repuestos Sergio Escobar $52.650.',
         )
         fila = PrecioRepuestoWeb.objects.get(dominio='repuestos.sergioescobar.cl')
         self.assertEqual(fila.precio_clp, 52650)
         texto = '\n'.join(logs.output)
         self.assertIn('precio_estante=52650', texto)
         self.assertIn('litros=4', texto)
-        self.assertIn('precio_unitario=13162', texto)
+        self.assertIn('precio_unitario=52650', texto)
 
     def test_el_payload_final_no_trae_la_nota_larga(self):
         """La tarea, la consulta que corre después y el GET no muestran el párrafo viejo."""
@@ -866,46 +872,6 @@ class Quote12CachePathTests(TestCase):
             metadata={'busqueda_web_estado': 'pendiente'},
         )
 
-    def test_la_cantidad_sale_de_la_capacidad_y_no_del_bidon(self):
-        from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.enriquecer_repuestos import (
-            aplicar_cantidad_aceite_motor,
-            cantidad_aceite_segun_motor,
-        )
-
-        kwargs = dict(marca='Fiat', modelo='Bravo', cilindraje='1.4', tipo_motor='T-Jet')
-        self.assertEqual(cantidad_aceite_segun_motor('Aceite de motor', **kwargs), 4)
-        self.assertEqual(
-            cantidad_aceite_segun_motor(
-                'Aceite de motor',
-                marca='Fiat',
-                modelo='BRAVO SPORT TJET',
-                cilindraje='',
-                tipo_motor='',
-            ),
-            4,
-        )
-        self.assertIsNone(cantidad_aceite_segun_motor(
-            'Aceite de motor', marca='Fiat', modelo='Bravo', cilindraje='1.4', tipo_motor='',
-        ))
-        self.assertIsNone(cantidad_aceite_segun_motor(
-            'Aceite de motor', marca='Fiat', modelo='Bravo', cilindraje='1.6', tipo_motor='T-Jet',
-        ))
-        self.assertIsNone(cantidad_aceite_segun_motor('Filtro de aceite', **kwargs))
-        # 1 L y 8 L son el envase o un estimado; la capacidad del T-Jet es 4.
-        for llegada in (1, 8):
-            linea = aplicar_cantidad_aceite_motor(
-                {'nombre': 'Aceite de motor', 'cantidad': llegada},
-                **kwargs,
-            )
-            self.assertEqual(linea['cantidad'], 4)
-        otro = aplicar_cantidad_aceite_motor(
-            {'nombre': 'Aceite de motor', 'cantidad': 3},
-            marca='Fiat',
-            modelo='Bravo',
-            cilindraje='1.4',
-            tipo_motor='',
-        )
-        self.assertEqual(otro['cantidad'], 3)
 
     def _sembrar_cache_quote12(self):
         from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.busqueda_web_repuestos import (
@@ -1014,8 +980,8 @@ class Quote12CachePathTests(TestCase):
         self.assertNotIn('mundorepuestos', (pads.get('url_producto') or '').lower())
         self.assertNotEqual(pads.get('precio_unitario_clp'), 11920)
         self.assertNotIn('Envío gratis', pads.get('nombre_producto') or '')
-        self.assertEqual(aceite_linea.get('precio_unitario_clp'), 13162)
-        self.assertEqual(aceite_linea.get('cantidad'), 4)
+        self.assertEqual(aceite_linea.get('precio_unitario_clp'), 52650)
+        self.assertEqual(aceite_linea.get('cantidad'), 1)
         self.assertEqual(aceite_linea.get('proveedor_nombre'), 'Repuestos Sergio Escobar')
         self.assertEqual(aceite_linea.get('nombre'), 'Aceite de motor Liqui Moly')
         self.assertIn('52.650', aceite_linea.get('comentario') or '')
@@ -1056,8 +1022,8 @@ class Quote12CachePathTests(TestCase):
         aceite_linea = por_id['rep-aceite']
         self.assertNotIn('mundo', (pads.get('proveedor_nombre') or '').lower())
         self.assertNotEqual(pads.get('precio_unitario_clp'), 11920)
-        self.assertEqual(aceite_linea.get('precio_unitario_clp'), 13162)
-        self.assertEqual(aceite_linea.get('cantidad'), 4)
+        self.assertEqual(aceite_linea.get('precio_unitario_clp'), 52650)
+        self.assertEqual(aceite_linea.get('cantidad'), 1)
         self.assertEqual(aceite_linea.get('proveedor_nombre'), 'Repuestos Sergio Escobar')
         self.assertIn('Liqui Moly', aceite_linea.get('nombre') or '')
         pastilla.refresh_from_db()
@@ -1466,7 +1432,7 @@ class Quote14TaskPathTests(TestCase):
         self.assertNotIn('Envío gratis', pads.get('nombre_producto') or '')
         self.assertNotIn('mundo', (pads.get('proveedor_nombre') or '').lower())
         self.assertNotIn('mundorepuestos', (pads.get('url_producto') or '').lower())
-        self.assertEqual(por_id['rep-filtro']['precio_unitario_clp'], 10990)
+        self.assertEqual(por_id['rep-filtro']['precio_unitario_clp'], 4990)  # la prueba sirve la ficha enlazada con 4990
         self.assertEqual(por_id['rep-filtro']['proveedor_nombre'], 'TodoAuto')
         texto = '\n'.join(logs_task.output)
         self.assertIn(f'url={_URL_LIDER} motivo=', texto)

@@ -448,10 +448,6 @@ def normalizar_cotizacion_ia(data: dict[str, Any], ctx: dict[str, Any]) -> dict[
         modelo=str(ctx.get('modelo') or ''),
         tipo_motor=str(ctx.get('tipo_motor_efectivo') or ''),
     )
-    from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.enriquecer_repuestos import (
-        aplicar_cantidad_aceite_motor,
-    )
-
     from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.explicacion_y_plan import (
         deduplicar_mano_obra_lineas,
         deduplicar_repuestos,
@@ -480,16 +476,6 @@ def normalizar_cotizacion_ia(data: dict[str, Any], ctx: dict[str, Any]) -> dict[
 
     repuestos = deduplicar_repuestos(repuestos)
     servicios_lineas = deduplicar_mano_obra_lineas(servicios_lineas)
-    for rep in repuestos:
-        aplicar_cantidad_aceite_motor(
-            rep,
-            marca=str(ctx.get('marca') or ''),
-            modelo=str(ctx.get('modelo') or ''),
-            cilindraje=str(ctx.get('cilindraje') or ''),
-            tipo_motor=str(
-                ctx.get('tipo_motor_efectivo') or data.get('tipo_motor_efectivo') or '',
-            ),
-        )
     costo_rep, mo, total = recalcular_totales(repuestos, mano_obra)
 
     advertencias = data.get('advertencias') or []

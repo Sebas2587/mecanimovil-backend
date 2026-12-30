@@ -193,6 +193,13 @@ def lineas_pendientes_precio(cotizacion) -> list[dict[str, Any]]:
             'nombre': str(r.get('nombre') or ''),
             'certeza': certeza,
             'especificacion_pendiente': bool(r.get('especificacion_pendiente')),
+            'verificado_en_ficha': bool(
+                r.get('url_producto')
+                and r.get('precio_tienda_verificado') is True
+                and not r.get('precio_por_confirmar')
+                and not r.get('motivos_por_confirmar')
+                and not r.get('especificacion_pendiente')
+            ),
         })
     return out
 

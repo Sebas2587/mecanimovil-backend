@@ -93,6 +93,11 @@ def _casa_grupo(rep: dict, marca: str) -> str:
         especialistas_de_marca,
     )
 
+    from mecanimovilapp.apps.ordenes.services.transparencia_linea import tienda_de_ficha
+
+    enlazada = tienda_de_ficha(rep)
+    if enlazada:
+        return enlazada
     casa = _txt(rep.get('casa_repuesto_nombre'))
     proveedor = _txt(rep.get('proveedor_nombre'))
     if casa and not es_etiqueta_historial(casa):
@@ -117,6 +122,14 @@ def _grupos(repuestos: list[dict], marca: str = '') -> list[tuple[str, list[dict
         if not nombre:
             continue
         casa = _casa_grupo(rep, marca) or 'Casa por confirmar'
+        from mecanimovilapp.apps.ordenes.services.transparencia_linea import misma_tienda, tienda_de_ficha
+        enlazada = tienda_de_ficha(rep)
+        anterior = _txt(rep.get('casa_repuesto_nombre'))
+        if enlazada and anterior and not misma_tienda(anterior, enlazada, rep.get('url_producto')):
+            rep = dict(rep)
+            rep['casa_sucursal'] = ''
+            rep['casa_telefono'] = ''
+            rep['casa_horario'] = ''
         if casa not in grupos:
             orden.append(casa)
             grupos[casa] = []
@@ -196,6 +209,17 @@ def _lineas_referencia(rep: dict, ficha: dict) -> list[tuple[str, str]]:
         return lineas
     aviso = ''
     casa = _txt(ficha.get('casa_sugerida'))
+    if rep.get('url_producto'):
+        from mecanimovilapp.apps.ordenes.services.transparencia_linea import tienda_de_ficha, misma_tienda
+        enlazada = tienda_de_ficha(rep)
+        if enlazada:
+            if casa and not misma_tienda(casa, enlazada, rep.get('url_producto')):
+                casa = ''
+            if url and url != rep.get('url_producto') and rep.get('precio_tienda_verificado') is True:
+                url = _txt(rep.get('url_producto'))
+                tienda = enlazada
+            elif url == rep.get('url_producto'):
+                tienda = enlazada
     if casa and tienda and casa.casefold() != tienda.casefold():
         aviso = f'no verificado en {casa}'
     if rep.get('precio_a_consultar'):

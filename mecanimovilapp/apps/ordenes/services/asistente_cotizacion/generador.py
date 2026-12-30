@@ -424,7 +424,7 @@ REGLAS:
    - "cambio de correa de distribución con bomba de agua" → repuestos: "Correa de distribución" + "Bomba de agua"
    Las palabras "con", "incluye", "y", "más" indican parte adicional que DEBE estar en repuestos[] como línea separada.
 5e. CANTIDADES REALISTAS POR CAPACIDAD:
-   - Aceite de motor: cantidad en LITROS de la capacidad de ESTE motor con filtro. Fiat Bravo 1.4 T-Jet: 4 litros (el cárter lleva unos 3,5 L; se cotizan 4 para no quedar corto). Un bidón de 4 L o de 1 L NO fija la cantidad. Si no conoces la capacidad, estima por el motor y deja el envase fuera.
+   - Aceite de motor: cantidad en LITROS de la capacidad de ESTE motor con filtro. Un bidón de 4 L o de 1 L NO fija la cantidad. Si no conoces la capacidad con respaldo, no la inventes: deja cantidad 1 y especificacion vacía para que el taller la confirme.
    - Líquido refrigerante: ~5-7 litros típico (depende del vehículo)
    - Aceite de caja: cantidad según capacidad de transmisión (ej. 2-3 litros manual, 4-6 litros automática)
 6. REPUESTOS POR VEHÍCULO (CRÍTICO): SOLO piezas compatibles con marca/modelo/año/cilindrada/motor. Nombra la pieza con precisión (posición: delantero/trasero, lado).
