@@ -511,66 +511,6 @@ def _es_linea_aceite_motor(nombre: str) -> bool:
     return True
 
 
-def _es_bravo_14_tjet(
-    modelo: str = '',
-    tipo_motor: str = '',
-    cilindraje: str = '',
-) -> bool:
-    """Bravo II 1.4 T-Jet. Un Bravo sin T-Jet, o un 1.6, no usa esta capacidad."""
-    from .busqueda_web_repuestos import _bravo_tjet
-
-    if not _bravo_tjet(modelo, tipo_motor):
-        return False
-    cil = _norm(cilindraje)
-    if not cil:
-        return True
-    return '1 4' in f' {cil} ' or cil in ('14', '1400', '1400cc')
-
-
-def cantidad_aceite_segun_motor(
-    nombre: str,
-    *,
-    marca: str = '',
-    modelo: str = '',
-    cilindraje: str = '',
-    tipo_motor: str = '',
-) -> int | None:
-    """Litros de servicio de este motor. None si no hay ficha de capacidad.
-
-    Fiat Bravo 1.4 T-Jet: el cárter con filtro lleva unos 3,5 L y el
-    llenado de taller es 4 L. El envase de la ficha (1 L, 4 L, 5 L) no entra.
-    """
-    del marca
-    if not _es_linea_aceite_motor(nombre):
-        return None
-    if not _es_bravo_14_tjet(modelo, tipo_motor, cilindraje):
-        return None
-    return 4
-
-
-def aplicar_cantidad_aceite_motor(
-    rep: dict[str, Any],
-    *,
-    marca: str = '',
-    modelo: str = '',
-    cilindraje: str = '',
-    tipo_motor: str = '',
-) -> dict[str, Any]:
-    """Deja la cantidad del aceite en la capacidad del motor, no en el bidón."""
-    if not isinstance(rep, dict):
-        return rep
-    litros = cantidad_aceite_segun_motor(
-        str(rep.get('nombre') or ''),
-        marca=marca,
-        modelo=modelo,
-        cilindraje=cilindraje,
-        tipo_motor=tipo_motor,
-    )
-    # La cantidad de la línea son envases, calculados desde los litros con
-    # respaldo y el formato de venta (precio_tienda_verificado). No se fuerza.
-    return rep
-
-
 def _titulo_es_otra_pieza_de_aceite(titulo: str) -> bool:
     n = _norm(titulo)
     if not n:
@@ -2684,13 +2624,6 @@ def enriquecer_repuestos_cotizacion(
         if not isinstance(rep, dict):
             continue
         next_rep = dict(rep)
-        aplicar_cantidad_aceite_motor(
-            next_rep,
-            marca=marca_vehiculo,
-            modelo=modelo_vehiculo,
-            cilindraje=cilindraje,
-            tipo_motor=tipo_motor,
-        )
         # Descarta proveedor falso del maestro global (nunca es fuente del taller).
         if _norm(str(next_rep.get('proveedor_nombre') or '')) in (
             'catalogo mecanimovil', 'catálogo mecanimovil',

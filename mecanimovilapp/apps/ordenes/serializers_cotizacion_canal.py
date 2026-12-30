@@ -142,6 +142,23 @@ class RepuestoCotizacionSerializer(serializers.Serializer):
     seleccion_cliente = serializers.BooleanField(required=False, default=False)
     seleccion_cliente_en = serializers.CharField(required=False, allow_blank=True, default='')
     imagen_url = serializers.CharField(required=False, allow_blank=True, default='')
+    # Precio de tienda verificado y requerimiento del vehículo (solo taller).
+    precio_tienda_clp = serializers.IntegerField(required=False, allow_null=True, min_value=0)
+    precio_tienda_unitario_clp = serializers.IntegerField(required=False, allow_null=True, min_value=0)
+    precio_tienda_verificado = serializers.BooleanField(required=False, default=False)
+    precio_verificado_en = serializers.CharField(required=False, allow_blank=True, default='')
+    precio_por_confirmar = serializers.BooleanField(required=False, default=False)
+    formato_venta_litros = serializers.FloatField(required=False, allow_null=True)
+    litros_requeridos = serializers.FloatField(required=False, allow_null=True)
+    litros_requeridos_origen = serializers.CharField(required=False, allow_blank=True, default='')
+    envases = serializers.JSONField(required=False, allow_null=True)
+    margen_aplicado_pct = serializers.FloatField(required=False, allow_null=True)
+    motivos_por_confirmar = serializers.ListField(child=serializers.CharField(), required=False, default=list)
+    requerimiento_vehiculo = serializers.JSONField(required=False, allow_null=True)
+    especificacion_requerida = serializers.CharField(required=False, allow_blank=True, default='')
+    compatibilidad_producto = serializers.CharField(required=False, allow_blank=True, default='')
+    alternativas_busqueda = serializers.ListField(child=serializers.DictField(), required=False, default=list)
+    candidatos_envase = serializers.ListField(child=serializers.DictField(), required=False, default=list)
     opciones = OpcionRepuestoSerializer(many=True, required=False)
     
     # NUEVOS CAMPOS: Selección inteligente de casas de repuestos

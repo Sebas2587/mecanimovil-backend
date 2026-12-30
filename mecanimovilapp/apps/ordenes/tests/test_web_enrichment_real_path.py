@@ -872,46 +872,6 @@ class Quote12CachePathTests(TestCase):
             metadata={'busqueda_web_estado': 'pendiente'},
         )
 
-    def test_la_cantidad_sale_de_la_capacidad_y_no_del_bidon(self):
-        from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.enriquecer_repuestos import (
-            aplicar_cantidad_aceite_motor,
-            cantidad_aceite_segun_motor,
-        )
-
-        kwargs = dict(marca='Fiat', modelo='Bravo', cilindraje='1.4', tipo_motor='T-Jet')
-        self.assertEqual(cantidad_aceite_segun_motor('Aceite de motor', **kwargs), 4)
-        self.assertEqual(
-            cantidad_aceite_segun_motor(
-                'Aceite de motor',
-                marca='Fiat',
-                modelo='BRAVO SPORT TJET',
-                cilindraje='',
-                tipo_motor='',
-            ),
-            4,
-        )
-        self.assertIsNone(cantidad_aceite_segun_motor(
-            'Aceite de motor', marca='Fiat', modelo='Bravo', cilindraje='1.4', tipo_motor='',
-        ))
-        self.assertIsNone(cantidad_aceite_segun_motor(
-            'Aceite de motor', marca='Fiat', modelo='Bravo', cilindraje='1.6', tipo_motor='T-Jet',
-        ))
-        self.assertIsNone(cantidad_aceite_segun_motor('Filtro de aceite', **kwargs))
-        # 1 L y 8 L son el envase o un estimado; la capacidad del T-Jet es 4.
-        for llegada in (1, 8):
-            linea = aplicar_cantidad_aceite_motor(
-                {'nombre': 'Aceite de motor', 'cantidad': llegada},
-                **kwargs,
-            )
-            self.assertEqual(linea['cantidad'], llegada)  # ya no se fuerza una capacidad por vehículo
-        otro = aplicar_cantidad_aceite_motor(
-            {'nombre': 'Aceite de motor', 'cantidad': 3},
-            marca='Fiat',
-            modelo='Bravo',
-            cilindraje='1.4',
-            tipo_motor='',
-        )
-        self.assertEqual(otro['cantidad'], 3)
 
     def _sembrar_cache_quote12(self):
         from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.busqueda_web_repuestos import (

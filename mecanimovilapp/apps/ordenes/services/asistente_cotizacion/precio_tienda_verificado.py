@@ -45,7 +45,7 @@ def litros_requeridos_con_respaldo(rep: dict, pedido: str = '') -> tuple[float, 
     """
     guardado = _num(rep.get('litros_requeridos'))
     origen = str(rep.get('litros_requeridos_origen') or '')
-    if guardado > 0 and origen in ('taller', 'ficha_vehiculo', 'pedido'):
+    if guardado > 0 and origen in ('taller', 'ficha_vehiculo', 'pedido', 'fuente_web'):
         return guardado, origen
     nombre = str(rep.get('nombre') or '').strip().lower()
     texto = str(pedido or '').lower()
@@ -155,8 +155,8 @@ def verificar_precio_en_ficha(
     if precio <= 0:
         precio = _precio_desde_html(html, str(rep.get('nombre') or ''), url)
     if precio <= 0:
-        return {'verificado': False, 'motivo': 'ficha_sin_precio'}
-    return {'verificado': True, 'precio_ficha': int(precio), 'motivo': ''}
+        return {'verificado': False, 'motivo': 'ficha_sin_precio', 'html': html}
+    return {'verificado': True, 'precio_ficha': int(precio), 'motivo': '', 'html': html}
 
 
 def _parece_listado(html: str, url: str) -> bool:
@@ -232,8 +232,10 @@ def normalizar_linea_tienda(
     if not verificar and rep.get('precio_tienda_verificado') is not True:
         rep['precio_tienda_verificado'] = False
         _marcar_por_confirmar(rep, 'Precio de tienda pendiente de verificar en la ficha.')
+    res_html = ''
     if verificar:
         res = verificar_precio_en_ficha(rep, leer_html=leer_html)
+        res_html = res.get('html') or '' 
         if res.get('verificado'):
             rep['motivos_por_confirmar'] = [
                 m for m in (rep.get('motivos_por_confirmar') or [])
@@ -257,18 +259,84 @@ def normalizar_linea_tienda(
                 'ficha_sin_precio': 'La ficha enlazada no muestra precio.',
             }.get(str(res.get('motivo')), 'Precio de tienda sin verificar.'))
 
+    html_ficha = str(res_html or '')
+    alternativas = []
+    if verificar and (rep.get('alternativas_busqueda') or []):
+        alternativas = revisar_alternativas(rep, leer_html=leer_html)
+    # Ficha enlazada ilegible (p. ej. 403): probar otra tienda cuya ficha sí se verifique.
+    if verificar and rep.get('precio_tienda_verificado') is not True:
+        # Primero otra ficha legible de la misma tienda; si no hay, otra tienda.
+        dominio_original = _dominio(url)
+        orden_alt = sorted(
+            alternativas,
+            key=lambda a: 0 if _dominio(a.get('url')) == dominio_original else 1,
+        )
+        for alt in orden_alt:
+            if alt.get('precio_tienda_verificado') is True and alt.get('compatibilidad') != 'contradice':
+                rep['url_alternativa_ilegible'] = url
+                url = str(alt.get('url') or url)
+                rep['url_producto'] = url
+                if alt.get('nombre_producto'):
+                    rep['nombre_producto'] = str(alt['nombre_producto'])[:200]
+                    titulo = rep['nombre_producto']
+                if alt.get('tienda'):
+                    rep['proveedor_nombre'] = str(alt['tienda'])[:200]
+                precio_tienda = _entero(alt.get('precio_unitario_clp'))
+                rep['precio_tienda_verificado'] = True
+                rep['precio_verificado_en'] = ahora_iso()
+                rep['motivos_por_confirmar'] = [
+                    m for m in (rep.get('motivos_por_confirmar') or [])
+                    if 'leer la ficha' not in m and 'verificar' not in m and 'categoría' not in m and 'no muestra precio' not in m
+                ]
+                html_ficha = _leer_url(url, leer_html)
+                break
+    estado_compat, motivo_compat = compatibilidad_producto(rep, titulo + ' ' + html_ficha)
+    if estado_compat == 'contradice':
+        reemplazo = next(
+            (a for a in alternativas if a.get('precio_tienda_verificado') is True and a.get('compatibilidad') == 'cumple'),
+            None,
+        )
+        if reemplazo:
+            url = str(reemplazo.get('url') or url)
+            rep['url_producto'] = url
+            if reemplazo.get('nombre_producto'):
+                rep['nombre_producto'] = str(reemplazo['nombre_producto'])[:200]
+                titulo = rep['nombre_producto']
+            precio_tienda = _entero(reemplazo.get('precio_unitario_clp'))
+            rep['precio_tienda_verificado'] = True
+            estado_compat = 'cumple'
+        else:
+            _marcar_por_confirmar(rep, motivo_compat + ' Sin alternativa que cumpla.')
+    elif estado_compat == 'sin_comprobar' and motivo_compat:
+        _marcar_por_confirmar(rep, motivo_compat)
+    rep['compatibilidad_producto'] = estado_compat
+
     rep['precio_tienda_clp'] = precio_tienda
     envase = litros_envase(titulo)
     if envase > 0:
         rep['formato_venta_litros'] = envase
         requeridos, origen = litros_requeridos_con_respaldo(rep, pedido)
+        _req = rep.get('requerimiento_vehiculo') if isinstance(rep.get('requerimiento_vehiculo'), dict) else {}
+        if origen != 'taller' and _req.get('estado') == 'contradictorio':
+            requeridos, origen = 0.0, ''
+            vals = ', '.join(f'{v:g} L' for v in (_req.get('litros_encontrados') or []))
+            _marcar_por_confirmar(rep, f'Fuentes del vehículo se contradicen: {vals}.')
         if requeridos > 0:
             opciones = [
                 {'litros': envase, 'precio': precio_tienda, 'url': url, 'titulo': titulo},
             ]
-            for c in rep.get('candidatos_envase') or []:
+            dominio_elegido = _dominio(url)
+            vistos_alt = set()
+            for c in list(rep.get('candidatos_envase') or []) + [
+                a for a in (rep.get('alternativas_busqueda') or [])
+                if isinstance(a, dict) and _dominio(a.get('url')) == dominio_elegido
+            ]:
+                if isinstance(c, dict) and c.get('url') in vistos_alt:
+                    continue
                 if isinstance(c, dict):
-                    lt = litros_envase(str(c.get('nombre_producto') or c.get('titulo') or ''))
+                    vistos_alt.add(c.get('url'))
+                if isinstance(c, dict):
+                    lt = litros_envase(str(c.get('nombre_producto') or c.get('titulo') or '')) or _num(c.get('litros'))
                     pr = _entero(c.get('precio_clp') or c.get('precio_unitario_clp'))
                     if lt > 0 and pr > 0 and c.get('precio_tienda_verificado'):
                         opciones.append({'litros': lt, 'precio': pr, 'url': c.get('url') or '', 'titulo': c.get('nombre_producto') or ''})
@@ -401,3 +469,179 @@ def _costo_explica_precio(costo: int, precio: int, margen_pct, litros: float) ->
             if abs(esperado - precio) <= max(2, esperado * 0.02):
                 return True
     return False
+
+
+def _dominio(url: str) -> str:
+    from urllib.parse import urlparse
+
+    host = (urlparse(str(url or '')).hostname or '').lower()
+    return host[4:] if host.startswith('www.') else host
+
+
+def _leer_url(url: str, leer_html) -> str:
+    if leer_html is not None:
+        try:
+            return leer_html(url) or ''
+        except Exception:
+            return ''
+    from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.busqueda_web_repuestos import (
+        _leer_html_fichas,
+    )
+
+    try:
+        return (_leer_html_fichas([url]) or {}).get(url) or ''
+    except Exception:
+        return ''
+
+
+def _viscosidad(texto: str) -> str:
+    m = re.search(r'\b(\d{1,2})\s*[wW]\s*-?\s*(\d{2})\b', str(texto or ''))
+    return f'{m.group(1)}W-{m.group(2)}' if m else ''
+
+
+def _normas(texto: str) -> list[str]:
+    from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.requerimiento_vehiculo import _RE_NORMA
+
+    salida: list[str] = []
+    for m in _RE_NORMA.finditer(re.sub(r'<[^>]+>', ' ', str(texto or ''))):
+        n = re.sub(r'\s+', ' ', m.group(1).upper()).strip()
+        if n not in salida:
+            salida.append(n)
+    return salida
+
+
+def _norma_clave(n: str) -> str:
+    return re.sub(r'[^A-Z0-9]', '', str(n).upper())
+
+
+def compatibilidad_producto(rep: dict, texto_ficha: str) -> tuple[str, str]:
+    """('cumple'|'contradice'|'sin_comprobar', motivo) según el requerimiento con fuente."""
+    req = rep.get('requerimiento_vehiculo') if isinstance(rep.get('requerimiento_vehiculo'), dict) else {}
+    texto = re.sub(r'<[^>]+>', ' ', texto_ficha or '')
+    visc_req = _viscosidad(rep.get('especificacion_requerida') or '')
+    refs = [str(r).upper() for r in (rep.get('referencia_requerida') or []) if str(r).strip()]
+    if req.get('estado') == 'contradictorio':
+        if req.get('litros_encontrados'):
+            return 'sin_comprobar', ''  # el motivo con los litros ya se marca al calcular envases
+        vals = req.get('viscosidades_encontradas') or req.get('referencias') or []
+        return 'sin_comprobar', 'Fuentes del vehículo se contradicen: ' + ', '.join(str(v) for v in vals)
+    if visc_req:
+        visc_prod = _viscosidad(texto)
+        if not visc_prod:
+            return 'sin_comprobar', f'La ficha no indica la viscosidad requerida ({visc_req}).'
+        if visc_prod != visc_req:
+            return 'contradice', f'La ficha indica {visc_prod} y el vehículo requiere {visc_req}.'
+        normas_req = _normas(rep.get('especificacion_requerida') or '')
+        if normas_req:
+            normas_prod = _normas(texto)
+            if not normas_prod:
+                return 'sin_comprobar', 'La ficha no indica la norma requerida (' + ', '.join(normas_req) + ').'
+            if not any(_norma_clave(n) in {_norma_clave(x) for x in normas_prod} for n in normas_req):
+                return 'contradice', 'La ficha indica ' + ', '.join(normas_prod) + ' y el vehículo requiere ' + ', '.join(normas_req) + '.'
+        return 'cumple', ''
+    if refs:
+        plano = re.sub(r'[^A-Z0-9]', '', texto.upper())
+        if any(re.sub(r'[^A-Z0-9]', '', r) in plano for r in refs):
+            return 'cumple', ''
+        otras = re.findall(r'(?:REFERENCIA|CODIGO|CÓDIGO|OEM)\s*[:#-]?\s*([A-Z0-9\-/]{4,20})', texto.upper())
+        if otras:
+            return 'contradice', 'La referencia de la ficha no es la compatible con el vehículo.'
+        return 'sin_comprobar', 'No se pudo comprobar la referencia compatible en la ficha.'
+    if req and req.get('estado') == 'sin_fuente':
+        return 'sin_comprobar', 'Requerimiento del vehículo sin fuente citada.'
+    return 'cumple', ''
+
+
+def revisar_alternativas(rep: dict, leer_html=None, max_lecturas: int = 4) -> list[dict]:
+    """Lee alternativas de la búsqueda y deja solo las verificadas en su ficha."""
+    from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.busqueda_web_repuestos import (
+        litros_envase,
+    )
+
+    salida = []
+    lecturas = 0
+    for alt in rep.get('alternativas_busqueda') or []:
+        if not isinstance(alt, dict):
+            continue
+        if alt.get('precio_tienda_verificado') is True:
+            salida.append(alt)
+            continue
+        url = str(alt.get('url') or '')
+        if not url or lecturas >= max_lecturas:
+            continue
+        lecturas += 1
+        html = _leer_url(url, leer_html)
+        if not html or _parece_listado(html, url):
+            salida.append({**alt, 'precio_tienda_verificado': False})
+            continue
+        precio = _precio_producto_jsonld(html)
+        oferta = _precio_oferta_con_tachado(html)
+        if oferta > 0:
+            precio = oferta
+        if precio <= 0:
+            from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.busqueda_web_repuestos import (
+                _precio_desde_html,
+            )
+
+            precio = _precio_desde_html(html, titulo_alt := str(alt.get('nombre_producto') or ''), url)
+        if precio <= 0:
+            salida.append({**alt, 'precio_tienda_verificado': False})
+            continue
+        titulo = str(alt.get('nombre_producto') or '')
+        salida.append({
+            **alt,
+            'precio_unitario_clp': int(precio),
+            'precio_tienda_verificado': True,
+            'litros': litros_envase(titulo) or litros_envase(_texto_titulo_html(html)),
+            'compatibilidad': compatibilidad_producto(rep, titulo + ' ' + html)[0],
+        })
+    rep['alternativas_busqueda'] = salida
+    return salida
+
+
+def _texto_titulo_html(html: str) -> str:
+    m = re.search(r'<title[^>]*>(.*?)</title>', html or '', re.I | re.S)
+    h = re.search(r'<h1[^>]*>(.*?)</h1>', html or '', re.I | re.S)
+    return re.sub(r'<[^>]+>', ' ', (m.group(1) if m else '') + ' ' + (h.group(1) if h else ''))
+
+
+def recalcular_con_litros_taller(rep: dict, litros: float, margen_pct=None) -> dict:
+    """Litros escritos por el taller: origen taller, recalcula envases sin releer fichas."""
+    from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.busqueda_web_repuestos import (
+        litros_envase,
+    )
+
+    rep['litros_requeridos'] = float(litros)
+    rep['litros_requeridos_origen'] = 'taller'
+    req = dict(rep.get('requerimiento_vehiculo') or {}) if isinstance(rep.get('requerimiento_vehiculo'), dict) else {}
+    req.update({'litros': float(litros), 'origen': 'taller', 'estado': 'con_fuente', 'fecha': ahora_iso()})
+    rep['requerimiento_vehiculo'] = req
+    rep['motivos_por_confirmar'] = [
+        m for m in (rep.get('motivos_por_confirmar') or [])
+        if 'Litros requeridos' not in m and 'se contradicen' not in m and 'sin fuente citada' not in m
+    ]
+    envase = _num(rep.get('formato_venta_litros')) or litros_envase(str(rep.get('nombre_producto') or ''))
+    precio_tienda = _entero(rep.get('precio_tienda_clp'))
+    if envase > 0 and precio_tienda > 0:
+        opciones = [{'litros': envase, 'precio': precio_tienda, 'url': rep.get('url_producto') or ''}]
+        dom = _dominio(rep.get('url_producto'))
+        for a in rep.get('alternativas_busqueda') or []:
+            if isinstance(a, dict) and a.get('precio_tienda_verificado') is True and _dominio(a.get('url')) == dom:
+                lt = _num(a.get('litros')) or litros_envase(str(a.get('nombre_producto') or ''))
+                pr = _entero(a.get('precio_unitario_clp'))
+                if lt > 0 and pr > 0:
+                    opciones.append({'litros': lt, 'precio': pr, 'url': a.get('url')})
+        combo = combinacion_envases(float(litros), opciones)
+        n = len(combo) or envases_para_cubrir(float(litros), envase)
+        rep['envases'] = [
+            {'litros': e['litros'], 'precio_tienda_clp': e['precio']} for e in combo
+        ] or [{'litros': envase, 'precio_tienda_clp': precio_tienda}] * n
+        rep['cantidad'] = n
+        unit = int(round(sum(_entero(e['precio_tienda_clp']) for e in rep['envases']) / max(1, n)))
+        pct = _num(margen_pct if margen_pct is not None else rep.get('margen_aplicado_pct'))
+        rep['costo_estimado_clp'] = unit
+        rep['precio_tienda_unitario_clp'] = unit
+        rep['precio_unitario_clp'] = int(round(unit * (1 + pct / 100))) if pct > 0 else unit
+    if not rep.get('motivos_por_confirmar') and rep.get('precio_tienda_verificado') is True:
+        rep['precio_por_confirmar'] = False
+    return rep
