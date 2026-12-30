@@ -540,6 +540,7 @@ def _completar_en_segundo_plano_si_corresponde(
     base_reps: list,
     base_mo: list,
     base_mo_total: int,
+    t_inicio_tarea: float | None = None,
 ) -> None:
     """Continúa en la cola existente el ciclo auditar -> completar -> auditar.
 
@@ -608,6 +609,7 @@ def _completar_en_segundo_plano_si_corresponde(
                 taller=cot.taller,
                 estrategias_previas=list(previo.get('estrategias_intentadas') or []),
                 cancelada_fn=lambda: busqueda_fue_cancelada(cotizacion_id),
+                t_inicio=t_inicio_tarea,
             )
         if informe.get('motivo_fin') == 'cancelada':
             return
@@ -789,10 +791,13 @@ def buscar_precios_web_cotizacion_task(self, cotizacion_id: int):
         _base_reps_bg = _copy.deepcopy(reps)
         _base_mo_bg = _copy.deepcopy(list((cot.metadata or {}).get('servicios_lineas') or []))
         _base_mo_total_bg = int(cot.mano_obra_clp or 0)
+        import time as _time
+        _t_inicio_tarea = _time.monotonic()
         if not isinstance(reps, list) or not reps:
             _set_estado(cot, 'sin_resultados')
             _completar_en_segundo_plano_si_corresponde(
                 cotizacion_id, _base_reps_bg, _base_mo_bg, _base_mo_total_bg,
+                t_inicio_tarea=_t_inicio_tarea,
             )
             return {'ok': True, 'reason': 'sin_repuestos'}
 
@@ -845,6 +850,7 @@ def buscar_precios_web_cotizacion_task(self, cotizacion_id: int):
             _set_estado(cot, 'ok' if tiene_precio else 'sin_resultados')
             _completar_en_segundo_plano_si_corresponde(
                 cotizacion_id, _base_reps_bg, _base_mo_bg, _base_mo_total_bg,
+                t_inicio_tarea=_t_inicio_tarea,
             )
             return {'ok': True, 'reason': 'nada_que_buscar'}
 
@@ -1603,6 +1609,7 @@ def buscar_precios_web_cotizacion_task(self, cotizacion_id: int):
         cot.save(update_fields=['repuestos', 'metadata', 'actualizado_en'])
         _completar_en_segundo_plano_si_corresponde(
             cotizacion_id, _base_reps_bg, _base_mo_bg, _base_mo_total_bg,
+            t_inicio_tarea=_t_inicio_tarea,
         )
         return {
             'ok': True,

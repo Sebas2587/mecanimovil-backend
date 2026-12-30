@@ -1201,9 +1201,9 @@ def _tarifa_hora_taller(taller) -> int:
     return 0
 
 
-# Límite existente del pedido síncrono: el bloqueo de la vista generar-ia
-# (cache timeout=90) y el timeout de 90 s de la app. No es un valor nuevo.
-PRESUPUESTO_SINCRONO_TOTAL_S = 90.0
+# Objetivo: 75 s o menos, con margen bajo el bloqueo de la vista generar-ia
+# (cache timeout=90) y el timeout de 90 s de la app. Incluye la extracción.
+PRESUPUESTO_SINCRONO_TOTAL_S = 75.0
 
 
 def _queda_presupuesto_para_mano_obra(inicio: float) -> bool:
@@ -2181,6 +2181,52 @@ def _hit_para_linea(resultados: dict, rep: dict[str, Any]) -> dict[str, Any] | N
     return hit
 
 
+
+# Continuaciones acotadas del ciclo en segundo plano cuando se corta por
+# presupuesto y quedan estrategias sin probar. Cada continuación abre otra
+# ventana igual al presupuesto existente de búsqueda.
+MAX_CONTINUACIONES_SEGUNDO_PLANO = 3
+
+
+def _limite_blando_celery_s() -> float:
+    """Soft time limit global existente de Celery (celery.py: 300 s)."""
+    try:
+        from mecanimovilapp.celery import app as celery_app
+
+        val = celery_app.conf.task_soft_time_limit
+        return float(val) if val else 300.0
+    except Exception:
+        return 300.0
+
+
+def _cabe_continuacion(t_total_inicio: float) -> bool:
+    """Una continuación solo empieza si cabe otra ventana de búsqueda más el
+    timeout de una búsqueda dentro del soft limit existente de Celery.
+
+    t_total_inicio es el inicio de la tarea Celery cuando la llama la tarea,
+    así el tiempo de la búsqueda base previa también cuenta."""
+    ventana = _presupuesto_tiempo_bucle_s()
+    return (time.monotonic() - t_total_inicio) + 2 * ventana <= _limite_blando_celery_s()
+
+
+def _cabe_busqueda_en_tarea(t_total_inicio: float) -> bool:
+    """Una estrategia de búsqueda solo empieza si su ventana cabe en lo que
+    queda del soft limit existente de Celery, contado desde el inicio de la tarea."""
+    ventana = _presupuesto_tiempo_bucle_s()
+    return (time.monotonic() - t_total_inicio) + ventana <= _limite_blando_celery_s()
+
+
+def _quedan_estrategias_sin_probar(contenido, ctx, intentadas) -> bool:
+    aud = _auditar_completitud_cotizacion(contenido)
+    faltantes = [
+        r for r in aud['repuestos_sin_ficha'] + aud['adicionales_sin_precio']
+        if not linea_protegida_por_taller(r)
+    ]
+    if not faltantes:
+        return False
+    return any(e[0] not in intentadas for e in _construir_estrategias_caso(faltantes, ctx))
+
+
 def completar_cotizacion_en_segundo_plano(
     contenido: dict[str, Any],
     *,
@@ -2216,6 +2262,9 @@ def completar_cotizacion_en_segundo_plano(
 
     t0 = time.monotonic() if t_inicio is None else t_inicio
     limite = _presupuesto_tiempo_bucle_s() if presupuesto_s is None else float(presupuesto_s)
+    t_busqueda = t0
+    t_total_inicio = t0
+    continuaciones = 0
     previas = [str(e) for e in (estrategias_previas or [])]
     intentadas: list[str] = []
     llamadas_busqueda = 0
@@ -2264,10 +2313,6 @@ def completar_cotizacion_en_segundo_plano(
         if callable(cancelada_fn) and cancelada_fn():
             motivo_fin = 'cancelada'
             break
-        if (time.monotonic() - t0) >= limite:
-            motivo_fin = 'presupuesto'
-            break
-
         hizo_algo = False
         vueltas += 1
 
@@ -2275,6 +2320,31 @@ def completar_cotizacion_en_segundo_plano(
             l for l in auditoria['servicios_faltantes']
             if isinstance(l, dict) and not l.get('editado_por_taller')
         ]
+
+        # 2) Mano de obra pendiente: un reintento agrupado por ejecución.
+        if mo_pend and 'mano_obra_reintento' not in previas and 'mano_obra_reintento' not in intentadas:
+            intentadas.append('mano_obra_reintento')
+            contenido, extra = _completar_mano_obra_faltante(contenido, ctx=ctx, taller=taller)
+            llamadas_modelo += extra
+            hizo_algo = True
+            # El tiempo de la mano de obra no consume la ventana de búsqueda.
+            t_busqueda = time.monotonic()
+            auditoria = _auditar_completitud_cotizacion(contenido)
+            if auditoria['completo']:
+                motivo_fin = 'completo'
+                break
+
+        # Presupuesto de búsqueda: se revisa DESPUÉS del reintento de mano de obra,
+        # así una búsqueda lenta nunca deja la mano de obra sin su reintento.
+        if (time.monotonic() - t_busqueda) >= limite:
+            motivo_fin = 'presupuesto'
+            if continuaciones < MAX_CONTINUACIONES_SEGUNDO_PLANO and _quedan_estrategias_sin_probar(
+                contenido, ctx, previas + intentadas,
+            ) and _cabe_continuacion(t_total_inicio):
+                continuaciones += 1
+                t_busqueda = time.monotonic()
+                continue
+            break
 
         # 1) Siguiente estrategia nueva derivada del caso.
         faltantes = _faltantes_busqueda(auditoria)
@@ -2297,6 +2367,10 @@ def completar_cotizacion_en_segundo_plano(
             else:
                 motivo_fin = 'estrategias_agotadas'
                 break
+        if siguiente is not None and not _cabe_busqueda_en_tarea(t_total_inicio):
+            # No queda tiempo en la tarea para otra búsqueda; la mano de obra ya tuvo su reintento.
+            motivo_fin = 'presupuesto'
+            break
         if siguiente is not None:
             nombre_est, params_est, validar_compat = siguiente
             intentadas.append(nombre_est)
@@ -2378,16 +2452,6 @@ def completar_cotizacion_en_segundo_plano(
                 'servicios_lineas': deduplicar_mano_obra_lineas(list(contenido.get('servicios_lineas') or [])),
             }
 
-        # 2) Mano de obra pendiente: un reintento agrupado por ejecución.
-        if mo_pend and 'mano_obra_reintento' not in previas and 'mano_obra_reintento' not in intentadas and not faltan_ahora:
-            intentadas.append('mano_obra_reintento')
-            contenido, extra = _completar_mano_obra_faltante(contenido, ctx=ctx, taller=taller)
-            llamadas_modelo += extra
-            hizo_algo = True
-            auditoria = _auditar_completitud_cotizacion(contenido)
-            if auditoria['completo']:
-                motivo_fin = 'completo'
-                break
 
     for rep in contenido.get('repuestos') or []:
         if isinstance(rep, dict):
@@ -2398,6 +2462,7 @@ def completar_cotizacion_en_segundo_plano(
         'motivo_fin': motivo_fin or 'estrategias_agotadas',
         'estrategias_intentadas': previas + [e for e in intentadas if e not in previas],
         'vueltas': vueltas,
+        'continuaciones': continuaciones,
         'llamadas_busqueda': llamadas_busqueda,
         'llamadas_modelo': llamadas_modelo,
         'que_falta': auditoria['que_falta'],

@@ -183,5 +183,5 @@ class SegundoPlanoTests(TestCase):
 class PresupuestoSincronoTests(TestCase):
     def test_reintento_mano_obra_respeta_presupuesto_compartido(self):
         with patch.object(gen.time, 'monotonic', return_value=100.0):
-            self.assertTrue(gen._queda_presupuesto_para_mano_obra(60.0))   # 40 s usados + 45 <= 90
-            self.assertFalse(gen._queda_presupuesto_para_mano_obra(50.0))  # 50 s usados + 45 > 90
+            self.assertTrue(gen._queda_presupuesto_para_mano_obra(70.0))   # 30 s usados + 45 <= 75
+            self.assertFalse(gen._queda_presupuesto_para_mano_obra(50.0))  # 50 s usados + 45 > 75
