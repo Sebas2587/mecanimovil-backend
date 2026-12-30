@@ -507,6 +507,7 @@ class CotizadorMultiservicioCasoRealTests(SimpleTestCase):
                         item['precio_estimado'] = False
                         item['fuente_marketplace'] = 'web'
                         item['casa_repuesto_nombre'] = 'Indra'
+                        item['nombre_producto'] = 'Kit de embrague Fiat Bravo 2010 1.4 Valeo'
                         item['url_producto'] = 'https://indra.cl/fiat-bravo-kit-embrague-valeo'
                     else:
                         item['precio_unitario_clp'] = 0
@@ -668,3 +669,141 @@ class CotizadorMultiservicioCasoRealTests(SimpleTestCase):
             {'nombre': 'Bomba de agua', 'cantidad': 1, 'precio_unitario_clp': 39000},
         ])
         self.assertEqual(len(reps), 4)
+
+    def test_modelo_base_no_mutila_modelos_compuestos(self):
+        from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.generador import (
+            _modelo_base_sin_version,
+        )
+
+        self.assertEqual(_modelo_base_sin_version('GRAND VITARA'), 'GRAND VITARA')
+        self.assertEqual(_modelo_base_sin_version('SANTA FE'), 'SANTA FE')
+        self.assertEqual(_modelo_base_sin_version('LAND CRUISER'), 'LAND CRUISER')
+        self.assertEqual(_modelo_base_sin_version('GRAND VITARA GLX 4X4'), 'GRAND VITARA')
+        self.assertEqual(_modelo_base_sin_version('BRAVO SPORT TJET'), 'BRAVO')
+
+    def test_busqueda_ampliada_sin_confirmar_compatibilidad_no_marca_resuelto(self):
+        def _enrich_incompatible(reps, **kwargs):
+            out = []
+            for r in reps:
+                item = dict(r)
+                nom = str(item.get('nombre') or '').lower()
+                if item.get('origen') == 'sugerencia':
+                    out.append(item)
+                    continue
+                if 'pastilla' in nom:
+                    item['precio_unitario_clp'] = 26990
+                    item['precio_estimado'] = False
+                    item['casa_repuesto_nombre'] = 'Indra'
+                    item['url_producto'] = 'https://indra.cl/fiat-bravo-2010-pastillas'
+                elif 'embrague' in nom:
+                    if str(kwargs.get('modelo_vehiculo') or '').upper() == 'BRAVO':
+                        # Ficha de otro año/modelo (NO confirma Fiat Bravo 2010 1.4)
+                        item['nombre_producto'] = 'Kit de embrague Fiat Punto 2005 1.8'
+                        item['precio_unitario_clp'] = 120000
+                        item['casa_repuesto_nombre'] = 'TiendaX'
+                        item['url_producto'] = 'https://tiendax.cl/kit-punto-2005'
+                    else:
+                        item['precio_unitario_clp'] = 0
+                        item['url_producto'] = ''
+                out.append(item)
+            return out
+
+        p1, p2, p3, _ = _patch_base([
+            _respuesta_modelo_desordenada_real(),
+            _respuesta_recalculo_embrague(),
+        ])
+        with p1, p2, p3, patch(
+            'mecanimovilapp.apps.ordenes.services.asistente_cotizacion.enriquecer_repuestos.enriquecer_repuestos_cotizacion',
+            side_effect=_enrich_incompatible,
+        ):
+            res = generar_cotizacion_ia(
+                servicio_nombre=PEDIDO_REAL,
+                vehiculo=VEHICULO_REAL,
+                enriquecer_marketplace=True,
+                enriquecer_ml=False,
+                usar_web=True,
+            )
+
+        self.assertFalse(res.get('completo'))
+        kit = next(
+            r for r in res['contenido']['repuestos']
+            if r.get('origen') != 'sugerencia' and 'embrague' in str(r.get('nombre') or '').lower()
+        )
+        self.assertTrue(kit.get('compatibilidad_por_confirmar'))
+        self.assertTrue(kit.get('precio_por_confirmar'))
+        self.assertEqual(kit.get('compatibilidad'), 'por_confirmar')
+
+    def test_margen_vuelta_2_reemplaza_estimado_180k_por_ficha_145k_y_respeta_edicion_manual(self):
+        from decimal import Decimal
+        from types import SimpleNamespace
+        from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.generador import (
+            _aplicar_margen_seguro,
+        )
+
+        taller_30 = SimpleNamespace(margen_ganancia_pct=Decimal('30.00'))
+
+        def _enrich_180k_luego_145k(reps, **kwargs):
+            out = []
+            for r in reps:
+                item = dict(r)
+                nom = str(item.get('nombre') or '').lower()
+                if item.get('origen') == 'sugerencia':
+                    out.append(item)
+                    continue
+                if 'pastilla' in nom:
+                    item['precio_unitario_clp'] = 26990
+                    item['precio_estimado'] = False
+                    item['casa_repuesto_nombre'] = 'Indra'
+                    item['url_producto'] = 'https://indra.cl/fiat-bravo-2010-pastillas'
+                elif 'embrague' in nom:
+                    if str(kwargs.get('modelo_vehiculo') or '').upper() == 'BRAVO':
+                        # Vuelta 2 descubre ficha real en $145.000
+                        item['nombre_producto'] = 'Kit de embrague Fiat Bravo 2010 1.4 Valeo'
+                        item['precio_unitario_clp'] = 145000
+                        item['precio_estimado'] = False
+                        item['casa_repuesto_nombre'] = 'Indra'
+                        item['url_producto'] = 'https://indra.cl/fiat-bravo-2010-kit-valeo'
+                    else:
+                        # Vuelta 1: solo estimado IA $180.000 sin URL
+                        item['precio_unitario_clp'] = 180000
+                        item['precio_estimado'] = True
+                        item['url_producto'] = ''
+                out.append(item)
+            return out
+
+        p1, p2, p3, _ = _patch_base([
+            _respuesta_modelo_desordenada_real(),
+            _respuesta_recalculo_embrague(),
+        ])
+        with p1, p2, p3, patch(
+            'mecanimovilapp.apps.ordenes.services.asistente_cotizacion.enriquecer_repuestos.enriquecer_repuestos_cotizacion',
+            side_effect=_enrich_180k_luego_145k,
+        ):
+            res = generar_cotizacion_ia(
+                servicio_nombre=PEDIDO_REAL,
+                vehiculo=VEHICULO_REAL,
+                taller=taller_30,
+                enriquecer_marketplace=True,
+                enriquecer_ml=False,
+                usar_web=True,
+            )
+
+        self.assertTrue(res.get('completo'))
+        kit = next(
+            r for r in res['contenido']['repuestos']
+            if r.get('origen') != 'sugerencia' and 'embrague' in str(r.get('nombre') or '').lower()
+        )
+        # Costo real $145.000 y venta con 30% margen = $188.500 (no quedó pegado en $180.000 ni sin margen)
+        self.assertEqual(kit['costo_estimado_clp'], 145000)
+        self.assertEqual(kit['precio_unitario_clp'], 188500)
+
+        # Edición manual real siempre se respeta
+        manual = {
+            'nombre': 'Kit de embrague',
+            'precio_unitario_clp': 210000,
+            'costo_estimado_clp': 145000,
+            'editado_manualmente': True,
+        }
+        _aplicar_margen_seguro(manual, taller_30, reemplazar_costo_no_verificado=True)
+        self.assertEqual(manual['precio_unitario_clp'], 210000)
+        self.assertEqual(manual['costo_estimado_clp'], 145000)
