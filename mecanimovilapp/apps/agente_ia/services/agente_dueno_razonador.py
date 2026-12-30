@@ -293,6 +293,7 @@ class _SesionV2:
         if nombre == 'consultar_entidad_taller':
             res = consultar_entidad_taller(
                 self.taller,
+                user=self.user,
                 entidad=str(args.get('entidad') or 'catalogo'),
                 busqueda=str(args.get('busqueda') or ''),
                 limite=entero(args.get('limite')) or 25,

@@ -2,7 +2,7 @@
 Tests para:
 1. Ingreso con código por correo (OTP): expiración, intentos, reutilización, invalidación, rate limit, anti-enumeración, estados de usuario/miembro.
 2. Invitaciones al equipo: permisos, reenvío, revocación, aceptación (cuenta nueva y existente), duplicados, otro taller, token de un solo uso.
-3. Cumplimiento de permisos nuevos: cotizaciones, cobros (y restricción de costos solo mandante), agenda.
+3. Cumplimiento de permisos nuevos: cotizaciones, cobros (y costos internos solo para dueño y finanzas), agenda.
 """
 from __future__ import annotations
 
@@ -607,7 +607,7 @@ class PermisosNuevosSupervisorTests(APITestCase):
         self.assertEqual(self.c_mec.get('/api/ordenes/cotizaciones-canal/').status_code, 403)
         self.assertNotEqual(self.c_mec.get('/api/ordenes/pipeline-comercial/').status_code, 403)
 
-    def test_permiso_cobros_y_restriccion_costos_solo_mandante(self):
+    def test_permiso_cobros_y_restriccion_costos(self):
         # Con cobros=True supervisor puede ver caja (sin costos) y registrar cobro
         r_caja = self.c_sup.get('/api/ordenes/caja/', {'desde': '2026-03-01', 'hasta': '2026-03-31'})
         self.assertEqual(r_caja.status_code, 200)
@@ -626,7 +626,9 @@ class PermisosNuevosSupervisorTests(APITestCase):
         )
         self.assertEqual(r_cobro.status_code, 201, r_cobro.data)
 
-        # Costos internos -> SOLO mandante (403 para supervisor aunque tenga cobros y finanzas)
+        # Cobros no da acceso a costos internos
+        self.sup.permisos['finanzas'] = False
+        self.sup.save(update_fields=['permisos'])
         r_costo_sup = self.c_sup.post(
             '/api/ordenes/caja/costos/',
             {
@@ -653,7 +655,7 @@ class PermisosNuevosSupervisorTests(APITestCase):
         )
         self.assertEqual(r_costo_owner.status_code, 201)
 
-        # Sin cobros=False supervisor recibe 403 en caja y cobro manual
+        # Sin cobros ni finanzas el supervisor recibe 403 en caja; registrar cobros exige cobros
         self.sup.permisos['cobros'] = False
         self.sup.save(update_fields=['permisos'])
         self.assertEqual(
@@ -736,3 +738,173 @@ class PermisosNuevosSupervisorTests(APITestCase):
             )
             codigos.append(r.status_code)
         self.assertEqual(codigos[-1], 429, codigos)
+
+
+@override_settings(SECURE_SSL_REDIRECT=False)
+class CostosInternosCajaTests(APITestCase):
+    setUp = PermisosNuevosSupervisorTests.setUp
+
+    def _preparar(self):
+        from mecanimovilapp.apps.ordenes.models_caja import CostoTaller
+        from mecanimovilapp.apps.ordenes.services.caja_taller import registrar_costo
+
+        self.cot.repuestos = [{
+            'id': 'filtro',
+            'nombre': 'Filtro',
+            'cantidad': 1,
+            'precio_unitario_clp': 8000,
+            'costo_unitario_clp': 4321,
+        }]
+        self.cot.save(update_fields=['repuestos'])
+        self.cita.miembro_taller = self.mec
+        self.cita.save(update_fields=['miembro_taller'])
+        cobro = self.c_owner.post(
+            '/api/ordenes/caja/cobros/',
+            {
+                'ancla_tipo': 'cita',
+                'ancla_id': str(self.cita.id),
+                'tipo': 'entrada',
+                'monto_clp': 20000,
+                'fecha_efectiva': '2026-03-10',
+            },
+            format='json',
+            HTTP_IDEMPOTENCY_KEY='costos-cobro-inicial',
+        )
+        self.assertEqual(cobro.status_code, 201, cobro.data)
+        registrar_costo(
+            taller=self.taller,
+            usuario=self.owner,
+            ancla_tipo='cita',
+            ancla_id=str(self.cita.id),
+            componente='repuestos',
+            tipo='registrado',
+            monto_clp=7654,
+        )
+        return CostoTaller
+
+    def _verificar(self, user, client, permitido):
+        from mecanimovilapp.apps.agente_ia.services.agente_dueno_crud import (
+            consultar_entidad_taller,
+            ejecutar_accion_taller,
+        )
+        from mecanimovilapp.apps.agente_ia.services.agente_dueno_operacion import consultar_caja_taller
+
+        CostoTaller = self._preparar()
+        params = {'desde': '2026-03-01', 'hasta': '2026-03-31'}
+
+        def comprobar_lectura():
+            vista = client.get('/api/ordenes/caja/', params)
+            self.assertEqual(vista.status_code, 200, vista.data)
+            casos = vista.data['casos']['results']
+            self.assertEqual(len(casos), 1, vista.data)
+            caso = casos[0]
+            self.assertEqual(caso['repuestos_cobrados_clp'], 8000)
+            if permitido:
+                self.assertEqual(
+                    caso['costo_registrado_clp'],
+                    CostoTaller.objects.get(taller=self.taller, vigente=True, tipo='registrado').monto_clp,
+                )
+                self.assertIn('costo_estimado_clp', caso)
+                self.assertIn('margen_real_clp', caso)
+                self.assertEqual(caso['repuestos_costo_clp'], 4321)
+                self.assertEqual(caso['repuestos_margen_clp'], 3679)
+                self.assertEqual(vista.data['resumen']['repuestos_costo_clp'], 4321)
+            else:
+                for campo in (
+                    'costo_registrado_clp', 'costo_estimado_clp', 'resultado_caja_clp',
+                    'margen_real_clp', 'margen_contratado_clp', 'margen_estimado_clp',
+                    'margen_faltantes',
+                ):
+                    self.assertNotIn(campo, caso)
+                for fila in (caso, vista.data['resumen']):
+                    self.assertIsNone(fila['repuestos_costo_clp'])
+                    self.assertIsNone(fila['repuestos_margen_clp'])
+
+        comprobar_lectura()
+        registro = client.post(
+            '/api/ordenes/caja/costos/',
+            {
+                'ancla_tipo': 'cita',
+                'ancla_id': str(self.cita.id),
+                'componente': 'repuestos',
+                'tipo': 'registrado',
+                'monto_clp': 9000,
+            },
+            format='json',
+        )
+        self.assertEqual(registro.status_code, 201 if permitido else 403, registro.data)
+        vigente = CostoTaller.objects.get(taller=self.taller, vigente=True)
+        self.assertEqual(vigente.monto_clp, 9000 if permitido else 7654)
+        if permitido:
+            self.assertEqual(vigente.creado_por_id, user.pk)
+        comprobar_lectura()
+
+        agente = consultar_entidad_taller(self.taller, entidad='costos_caja', user=user)
+        caja_agente = consultar_caja_taller(
+            self.taller, user, desde='2026-03-01', hasta='2026-03-31',
+        )['caja']
+        if permitido:
+            self.assertEqual([c['monto_clp'] for c in agente['registros']], [9000])
+            self.assertEqual(caja_agente['repuestos_costo_clp'], 4321)
+        else:
+            self.assertEqual(agente['error'], 'sin_permiso')
+            self.assertNotIn('registros', agente)
+            self.assertNotIn('repuestos_costo_clp', caja_agente)
+            self.assertNotIn('repuestos_margen_clp', caja_agente)
+
+        accion = ejecutar_accion_taller(
+            self.taller,
+            None,
+            {
+                'entidad': 'costos_caja',
+                'subaccion': 'crear',
+                'datos': {
+                    'ancla_tipo': 'cita',
+                    'ancla_id': str(self.cita.id),
+                    'componente': 'repuestos',
+                    'tipo': 'estimado',
+                    'monto_clp': 6000,
+                },
+            },
+            user,
+        )
+        self.assertEqual(
+            CostoTaller.objects.filter(taller=self.taller, tipo='estimado').exists(),
+            permitido,
+            accion,
+        )
+        if not permitido:
+            self.assertEqual(accion['error'], 'sin_permiso')
+
+    def test_dueno_ve_y_registra_costos(self):
+        self._verificar(self.owner, self.c_owner, True)
+
+    def test_supervisor_con_finanzas_ve_y_registra_costos(self):
+        # Finanzas basta: no necesita además el permiso de cobros.
+        self.sup.permisos.update({'finanzas': True, 'cobros': False})
+        self.sup.save(update_fields=['permisos'])
+        self._verificar(self.sup_user, self.c_sup, True)
+        cobro = self.c_sup.post(
+            '/api/ordenes/caja/cobros/',
+            {
+                'ancla_tipo': 'cita',
+                'ancla_id': str(self.cita.id),
+                'tipo': 'entrada',
+                'monto_clp': 1000,
+                'fecha_efectiva': '2026-03-10',
+            },
+            format='json',
+            HTTP_IDEMPOTENCY_KEY='finanzas-sin-cobros',
+        )
+        self.assertEqual(cobro.status_code, 403)
+
+    def test_supervisor_sin_finanzas_no_ve_ni_registra_costos(self):
+        self.sup.permisos.update({'finanzas': False, 'cobros': True})
+        self.sup.save(update_fields=['permisos'])
+        self._verificar(self.sup_user, self.c_sup, False)
+
+    def test_mecanico_no_ve_ni_registra_costos(self):
+        # Ni siquiera con finanzas marcado manualmente.
+        self.mec.permisos = {'finanzas': True, 'cobros': True}
+        self.mec.save(update_fields=['permisos'])
+        self._verificar(self.mec_user, self.c_mec, False)

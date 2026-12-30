@@ -1014,7 +1014,7 @@ ENTIDADES_UNIVERSALES: dict[str, dict[str, Any]] = {
 }
 
 
-def consultar_entidad_taller(taller, *, entidad: str, busqueda: str = "", limite: int = 25) -> dict[str, Any]:
+def consultar_entidad_taller(taller, *, entidad: str, busqueda: str = "", limite: int = 25, user=None) -> dict[str, Any]:
     """Consulta cualquier entidad permitida del taller acotada 100% al taller autenticado."""
     ent = (entidad or 'catalogo').strip().lower()
     lim = max(1, min(int(limite or 25), 50))
@@ -1057,6 +1057,9 @@ def consultar_entidad_taller(taller, *, entidad: str, busqueda: str = "", limite
 
     if ent == 'costos_caja':
         from mecanimovilapp.apps.ordenes.models_caja import CostoTaller
+        from mecanimovilapp.apps.ordenes.services.caja_taller import usuario_puede_acceder_costos
+        if not usuario_puede_acceder_costos(user, taller):
+            return {'error': 'sin_permiso', 'detail': 'Solo el dueño del taller o un supervisor con permiso de finanzas puede ver costos internos.'}
         qs = CostoTaller.objects.filter(taller=taller, vigente=True).order_by('-creado_en')
         return {'entidad': 'costos_caja', 'registros': [{'id': str(c.id), 'ancla_tipo': c.ancla_tipo, 'ancla_id': c.ancla_id, 'componente': c.componente, 'tipo': c.tipo, 'monto_clp': c.monto_clp, 'nota': c.nota} for c in qs[:lim]]}
 
@@ -1132,6 +1135,11 @@ def ejecutar_accion_taller(taller, hilo, propuesta: dict[str, Any], user) -> dic
     sub = str(propuesta.get('subaccion') or '').strip().lower()
     rid = str(propuesta.get('registro_id') or '').strip()
     datos = propuesta.get('datos') if isinstance(propuesta.get('datos'), dict) else {}
+
+    if ent == 'costos_caja':
+        from mecanimovilapp.apps.ordenes.services.caja_taller import usuario_puede_acceder_costos
+        if not usuario_puede_acceder_costos(user, taller):
+            return {'error': 'sin_permiso', 'titulo': 'Sin permiso', 'resumen': 'Solo el dueño del taller o un supervisor con permiso de finanzas puede registrar costos internos.'}
 
     if ent == 'taller' and sub == 'editar':
         antes = {k: getattr(taller, k, '') for k in datos if hasattr(taller, k)}
