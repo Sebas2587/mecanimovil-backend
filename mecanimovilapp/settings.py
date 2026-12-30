@@ -234,6 +234,7 @@ REST_FRAMEWORK = {
         'ficha_publica': '60/hour',
         'informe_publico': '60/hour',
         'cotizacion_publica': '60/hour',
+        'transcripcion_cotizacion': '20/minute',
     },
 }
 

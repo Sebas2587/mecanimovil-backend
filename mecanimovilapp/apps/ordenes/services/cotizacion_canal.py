@@ -655,8 +655,32 @@ def aplicar_edicion_cotizacion(cotizacion: CotizacionCanal, data: dict) -> Cotiz
         cotizacion.servicio_nombre = str(data['servicio_nombre'] or '')[:255]
     if 'descripcion_problema' in data:
         cotizacion.descripcion_problema = str(data['descripcion_problema'] or '')
+    modalidad_previa = cotizacion.modalidad
     if 'modalidad' in data and data['modalidad'] in ('taller', 'domicilio'):
         cotizacion.modalidad = data['modalidad']
+        if cotizacion.modalidad != modalidad_previa:
+            meta_mod = dict(cotizacion.metadata or {})
+            recargo_aplicado = int(meta_mod.get('recargo_domicilio_aplicado_clp') or 0)
+            # El recargo vive en la configuración del agente del taller (misma fuente
+            # que usa la generación). Si ya hubo un recargo guardado, se reutiliza.
+            recargo_taller = int(meta_mod.get('recargo_domicilio_base_clp') or 0)
+            if recargo_taller <= 0:
+                recargo_taller = int(getattr(cotizacion.taller, 'recargo_domicilio_clp', 0) or 0)
+            if recargo_taller <= 0 and cotizacion.modalidad == 'domicilio':
+                from mecanimovilapp.apps.agente_ia.services.cotizacion_borrador import (
+                    _recargo_domicilio_taller,
+                )
+                recargo_taller = int(_recargo_domicilio_taller(cotizacion.taller) or 0)
+            if cotizacion.modalidad == 'domicilio' and recargo_taller > 0 and recargo_aplicado == 0:
+                cotizacion.mano_obra_clp = int(cotizacion.mano_obra_clp or 0) + recargo_taller
+                meta_mod['recargo_domicilio_aplicado_clp'] = recargo_taller
+                meta_mod['recargo_domicilio_base_clp'] = recargo_taller
+                cotizacion.metadata = meta_mod
+            elif cotizacion.modalidad == 'taller' and recargo_aplicado > 0:
+                cotizacion.mano_obra_clp = max(0, int(cotizacion.mano_obra_clp or 0) - recargo_aplicado)
+                meta_mod['recargo_domicilio_base_clp'] = recargo_aplicado
+                meta_mod['recargo_domicilio_aplicado_clp'] = 0
+                cotizacion.metadata = meta_mod
     if 'direccion_servicio' in data:
         cotizacion.direccion_servicio = str(data.get('direccion_servicio') or '')[:500]
     if 'cliente_nombre' in data:
@@ -732,6 +756,11 @@ def aplicar_edicion_cotizacion(cotizacion: CotizacionCanal, data: dict) -> Cotiz
                 'anio': cotizacion.vehiculo_anio,
             },
         )
+        from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.explicacion_y_plan import (
+            deduplicar_repuestos,
+        )
+
+        reps_ed = deduplicar_repuestos(reps_ed)
         cotizacion.repuestos = reps_ed
         cotizacion.metadata = anotar_revision_metadata(meta_ed, reps_ed, dudas_ed)
         notificar_revision_al_taller(cotizacion)

@@ -242,10 +242,18 @@ class CotizacionCanalSerializer(serializers.ModelSerializer):
     ejecucion_adicional = serializers.CharField(read_only=True)
     fecha_propuesta = serializers.DateField(read_only=True, allow_null=True)
     hora_propuesta = serializers.TimeField(read_only=True, allow_null=True, format='%H:%M')
+    explicacion_cotizacion = serializers.SerializerMethodField()
 
     def _metadata_agente(self, obj) -> dict:
         meta = obj.metadata if isinstance(getattr(obj, 'metadata', None), dict) else {}
         return meta
+
+    def get_explicacion_cotizacion(self, obj) -> dict:
+        from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.explicacion_y_plan import (
+            construir_explicacion_cotizacion,
+        )
+
+        return construir_explicacion_cotizacion(obj)
 
     def get_listo_para_enviar(self, obj) -> bool:
         return bool(self._metadata_agente(obj).get('listo_para_enviar'))
@@ -669,6 +677,7 @@ class CotizacionCanalSerializer(serializers.ModelSerializer):
             'aceptada_en',
             'rechazada_en',
             'creado_en',
+            'explicacion_cotizacion',
             'actualizado_en',
         )
         read_only_fields = (
@@ -722,6 +731,7 @@ class CotizacionCanalSerializer(serializers.ModelSerializer):
             'aceptada_en',
             'rechazada_en',
             'creado_en',
+            'explicacion_cotizacion',
             'actualizado_en',
         )
 
@@ -743,17 +753,14 @@ class GenerarCotizacionIaSerializer(serializers.Serializer):
     plantilla_id = serializers.IntegerField(required=False, allow_null=True)
 
     def validate(self, attrs):
-        conversation_id = attrs.get('conversation_id')
-        if conversation_id is None:
-            nombre = (attrs.get('cliente_nombre') or '').strip()
-            if not nombre:
-                raise serializers.ValidationError(
-                    {'cliente_nombre': 'Indica el nombre del cliente para cotización libre.'},
-                )
+        # Permite cotizar primero (vehículo + servicio) y asignar cliente/modalidad después,
+        # manteniendo compatibilidad completa si cliente_nombre o conversation_id vienen desde el inicio.
         if attrs.get('modalidad') == 'domicilio' and not (attrs.get('direccion_servicio') or '').strip():
-            raise serializers.ValidationError(
-                {'direccion_servicio': 'Indica la dirección para servicio a domicilio.'},
-            )
+            # En borrador previo a asignar cliente, se permite completar la dirección antes de enviar.
+            if (attrs.get('cliente_nombre') or '').strip() or attrs.get('conversation_id') is not None:
+                raise serializers.ValidationError(
+                    {'direccion_servicio': 'Indica la dirección para servicio a domicilio.'},
+                )
         if attrs.get('plantilla_id'):
             return attrs
         if not (attrs.get('servicio_nombre') or '').strip():
