@@ -761,7 +761,27 @@ def aplicar_edicion_cotizacion(cotizacion: CotizacionCanal, data: dict) -> Cotiz
         )
 
         reps_ed = deduplicar_repuestos(reps_ed)
-        cotizacion.repuestos = reps_ed
+        # Señal del servidor: si el precio guardado cambió respecto de lo que
+        # había y el taller lo mandó como asumido/confirmado, es edición del
+        # taller. No depende de que la app envíe una marca propia.
+        previos_precio = {
+            str(r.get('id')): r for r in anteriores if isinstance(r, dict) and r.get('id')
+        }
+        marcadas = []
+        for rep in reps_ed:
+            if isinstance(rep, dict) and rep.get('id'):
+                prev_r = previos_precio.get(str(rep.get('id')))
+                if (
+                    isinstance(prev_r, dict)
+                    and str(rep.get('certeza') or '').strip().lower() in _CERTEZAS_FIRMES_EDICION
+                    and _precio_clp(rep) > 0
+                    and _precio_clp(rep) != _precio_clp(prev_r)
+                ):
+                    rep = {**rep, 'editado_por_taller': True}
+                elif isinstance(prev_r, dict) and prev_r.get('editado_por_taller') and not rep.get('editado_por_taller'):
+                    rep = {**rep, 'editado_por_taller': True}
+            marcadas.append(rep)
+        cotizacion.repuestos = marcadas
         cotizacion.metadata = anotar_revision_metadata(meta_ed, reps_ed, dudas_ed)
         notificar_revision_al_taller(cotizacion)
     from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.mano_obra_lineas import (

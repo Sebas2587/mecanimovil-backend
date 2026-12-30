@@ -535,6 +535,159 @@ def _pad_web_no_sirve(rep: dict, cot) -> bool:
     )
 
 
+def _completar_en_segundo_plano_si_corresponde(
+    cotizacion_id: int,
+    base_reps: list,
+    base_mo: list,
+    base_mo_total: int,
+) -> None:
+    """Continúa en la cola existente el ciclo auditar -> completar -> auditar.
+
+    Solo para borradores creados por generar-ia (metadata.completitud presente).
+    Termina al completar o agotar estrategias y deja registro para no relanzarse.
+    Nunca pisa ediciones, aceptaciones/descartes ni borrados del taller.
+    """
+    import copy
+
+    from django.db import transaction
+
+    from mecanimovilapp.apps.ordenes.models import CotizacionCanal
+    from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.disparar_busqueda_web import (
+        busqueda_fue_cancelada,
+    )
+    from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.generador import (
+        _auditar_completitud_cotizacion,
+        completar_cotizacion_en_segundo_plano,
+        fusionar_respetando_taller,
+    )
+    from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.normalizar import (
+        aplicar_totales_cotizacion,
+    )
+
+    try:
+        cot = CotizacionCanal.objects.filter(pk=cotizacion_id).first()
+        if cot is None or cot.estado != 'borrador':
+            return
+        meta = dict(cot.metadata or {})
+        if 'completitud' not in meta:
+            return
+        if busqueda_fue_cancelada(cotizacion_id) or str(meta.get('busqueda_web_estado') or '') == 'cancelada':
+            return
+        previo = dict(meta.get('completitud_segundo_plano') or {})
+        if previo.get('terminado'):
+            return
+
+        reps_inicio = copy.deepcopy(list(cot.repuestos or []))
+        mo_inicio = copy.deepcopy(list(meta.get('servicios_lineas') or []))
+        contenido = {
+            'repuestos': copy.deepcopy(reps_inicio),
+            'servicios_lineas': copy.deepcopy(mo_inicio),
+        }
+        ctx = {
+            'marca': cot.vehiculo_marca or '',
+            'modelo': cot.vehiculo_modelo or '',
+            'anio': cot.vehiculo_anio or '',
+            'cilindraje': cot.vehiculo_cilindraje or '',
+            'tipo_motor': cot.tipo_motor or '',
+            'tipo_motor_efectivo': ' '.join(
+                x for x in (cot.tipo_motor or '', getattr(cot, 'tipo_motor_label', '') or '') if x
+            ),
+        }
+        auditoria = _auditar_completitud_cotizacion(contenido)
+        if auditoria['completo']:
+            informe = {
+                'completo': True, 'motivo_fin': 'completo', 'estrategias_intentadas': [],
+                'vueltas': 0, 'llamadas_busqueda': 0, 'llamadas_modelo': 0, 'que_falta': [],
+            }
+            nuevo = contenido
+        else:
+            nuevo, informe = completar_cotizacion_en_segundo_plano(
+                contenido,
+                ctx=ctx,
+                servicio_nombre=cot.servicio_nombre or '',
+                taller=cot.taller,
+                estrategias_previas=list(previo.get('estrategias_intentadas') or []),
+                cancelada_fn=lambda: busqueda_fue_cancelada(cotizacion_id),
+            )
+        if informe.get('motivo_fin') == 'cancelada':
+            return
+
+        with transaction.atomic():
+            cot = CotizacionCanal.objects.select_for_update().get(pk=cotizacion_id)
+            meta = dict(cot.metadata or {})
+            if str(meta.get('busqueda_web_estado') or '') == 'cancelada':
+                return
+            reps_final, mo_final, cambio_taller = fusionar_respetando_taller(
+                reps_inicio,
+                list(nuevo.get('repuestos') or []),
+                list(cot.repuestos or []),
+                mo_inicio,
+                list(nuevo.get('servicios_lineas') or []),
+                list(meta.get('servicios_lineas') or []),
+            )
+            # Mano de obra global editada sin líneas (lump) también se respeta.
+            if not mo_inicio and int(cot.mano_obra_clp or 0) != int(base_mo_total or 0) and not mo_final:
+                cambio_taller = True
+            cot.repuestos = reps_final
+            if mo_final:
+                meta['servicios_lineas'] = mo_final
+                total_mo = 0
+                for lin in mo_final:
+                    if not isinstance(lin, dict):
+                        continue
+                    if str(lin.get('origen') or '') == 'sugerencia' and str(lin.get('estado_sugerencia') or '') != 'aceptada':
+                        continue
+                    total_mo += int(lin.get('monto_clp') or 0)
+                cot.mano_obra_clp = total_mo
+            aud_final = _auditar_completitud_cotizacion({
+                'repuestos': reps_final,
+                'servicios_lineas': mo_final,
+            })
+            try:
+                from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.revision_sugerencias import (
+                    depurar_dudas_post_enriquecimiento,
+                )
+                depurado = depurar_dudas_post_enriquecimiento(
+                    {'repuestos': reps_final, 'servicios_lineas': mo_final, 'dudas': meta.get('dudas') or []},
+                    pedido=' '.join(x for x in (cot.servicio_nombre or '', cot.descripcion_problema or '') if x),
+                )
+                previas_conf = {
+                    str(d.get('id')): d for d in (meta.get('dudas') or [])
+                    if isinstance(d, dict) and d.get('confirmada')
+                }
+                dudas = []
+                for d in depurado.get('dudas') or []:
+                    if isinstance(d, dict) and str(d.get('id')) in previas_conf:
+                        d = {**d, 'confirmada': True}
+                    dudas.append(d)
+                # Conserva dudas bloqueantes previas que no genera la depuración.
+                ids = {str(d.get('id')) for d in dudas if isinstance(d, dict)}
+                for d in meta.get('dudas') or []:
+                    if isinstance(d, dict) and d.get('bloqueante') is not False and str(d.get('id')) not in ids:
+                        dudas.append(d)
+                meta['dudas'] = dudas
+                cot.repuestos = depurado.get('repuestos') or reps_final
+            except Exception:
+                logger.exception('depurar dudas segundo plano cot=%s', cotizacion_id)
+            meta['completitud'] = {
+                'completo': bool(aud_final['completo']),
+                'que_falta': aud_final['que_falta'],
+                'estrategias_intentadas': informe.get('estrategias_intentadas') or [],
+            }
+            meta['completitud_segundo_plano'] = {
+                **informe,
+                'terminado': True,
+                'cambio_del_taller_respetado': bool(cambio_taller),
+            }
+            if str(meta.get('busqueda_web_estado') or '') == 'pendiente':
+                meta['busqueda_web_estado'] = 'ok'
+            cot.metadata = meta
+            aplicar_totales_cotizacion(cot)
+            cot.save()
+    except Exception:
+        logger.exception('completar en segundo plano cot=%s falló', cotizacion_id)
+
+
 @shared_task(bind=True, max_retries=1, default_retry_delay=30)
 def buscar_precios_web_cotizacion_task(self, cotizacion_id: int):
     """Enriquece cotización con precios/marcas/tiendas vía Gemini URL Context.
@@ -632,8 +785,15 @@ def buscar_precios_web_cotizacion_task(self, cotizacion_id: int):
             cot.save(update_fields=['metadata', 'actualizado_en'])
 
         reps = list(cot.repuestos or [])
+        import copy as _copy
+        _base_reps_bg = _copy.deepcopy(reps)
+        _base_mo_bg = _copy.deepcopy(list((cot.metadata or {}).get('servicios_lineas') or []))
+        _base_mo_total_bg = int(cot.mano_obra_clp or 0)
         if not isinstance(reps, list) or not reps:
             _set_estado(cot, 'sin_resultados')
+            _completar_en_segundo_plano_si_corresponde(
+                cotizacion_id, _base_reps_bg, _base_mo_bg, _base_mo_total_bg,
+            )
             return {'ok': True, 'reason': 'sin_repuestos'}
 
         max_lineas = max(1, int(getattr(settings, 'BUSQUEDA_WEB_REPUESTOS_MAX_LINEAS', 12) or 12))
@@ -683,6 +843,9 @@ def buscar_precios_web_cotizacion_task(self, cotizacion_id: int):
                 if isinstance(r, dict)
             )
             _set_estado(cot, 'ok' if tiene_precio else 'sin_resultados')
+            _completar_en_segundo_plano_si_corresponde(
+                cotizacion_id, _base_reps_bg, _base_mo_bg, _base_mo_total_bg,
+            )
             return {'ok': True, 'reason': 'nada_que_buscar'}
 
         _set_progreso(
@@ -1296,6 +1459,21 @@ def buscar_precios_web_cotizacion_task(self, cotizacion_id: int):
                 otro = reps_enriquecidos[i]
                 if isinstance(otro, dict) and not otro.get('id'):
                     src = otro
+            # Si el taller cambió esta línea mientras corría la búsqueda, gana el taller.
+            from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.generador import (
+                _firma_linea,
+                linea_protegida_por_taller,
+            )
+            _base_linea = next(
+                (b for b in _base_reps_bg if isinstance(b, dict) and rid and str(b.get('id') or '') == rid),
+                None,
+            )
+            if isinstance(src, dict) and (
+                linea_protegida_por_taller(rep)
+                or (_base_linea is not None and _firma_linea(rep) != _firma_linea(_base_linea))
+            ):
+                merged_save.append(rep)
+                continue
             merged_save.append(src if isinstance(src, dict) else rep)
         cot.repuestos = merged_save
         from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.resolver_precio import (
@@ -1363,6 +1541,26 @@ def buscar_precios_web_cotizacion_task(self, cotizacion_id: int):
         
         aplicar_totales_cotizacion(cot)
         _abortar_si_cancelada()
+        # La mano de obra vive en metadata.servicios_lineas: si el taller la editó
+        # mientras corría la búsqueda, no restaurar la copia leída al inicio.
+        _meta_ahora = dict(
+            CotizacionCanal.objects.filter(pk=cotizacion_id).values_list('metadata', flat=True).first() or {}
+        )
+        if 'servicios_lineas' in _meta_ahora:
+            meta['servicios_lineas'] = _meta_ahora['servicios_lineas']
+        for _k in ('completitud', 'completitud_segundo_plano', 'dudas'):
+            if _k in _meta_ahora and _k not in meta:
+                meta[_k] = _meta_ahora[_k]
+        if _meta_ahora.get('servicios_lineas'):
+            _mo = 0
+            for _l in _meta_ahora['servicios_lineas']:
+                if isinstance(_l, dict) and not (
+                    str(_l.get('origen') or '') == 'sugerencia' and str(_l.get('estado_sugerencia') or '') != 'aceptada'
+                ):
+                    _mo += int(_l.get('monto_clp') or 0)
+            if _mo > 0:
+                cot.mano_obra_clp = _mo
+                aplicar_totales_cotizacion(cot)
         cot.metadata = meta
         cot.save(update_fields=[
             'repuestos',
@@ -1403,6 +1601,9 @@ def buscar_precios_web_cotizacion_task(self, cotizacion_id: int):
         cot.repuestos = saneados
         cot.metadata = meta_final
         cot.save(update_fields=['repuestos', 'metadata', 'actualizado_en'])
+        _completar_en_segundo_plano_si_corresponde(
+            cotizacion_id, _base_reps_bg, _base_mo_bg, _base_mo_total_bg,
+        )
         return {
             'ok': True,
             'estado': meta['busqueda_web_estado'],

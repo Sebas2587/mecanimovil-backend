@@ -127,6 +127,8 @@ def persistir_mano_obra_lineas(cotizacion, lineas: list[Any]) -> None:
         row['id'] = lid
         row['nombre'] = nombre
         row['monto_clp'] = monto
+        if isinstance(prev, dict) and monto != monto_linea_mo(prev):
+            row['editado_por_taller'] = True
         merged.append(row)
     meta = dict(getattr(cotizacion, 'metadata', None) or {})
     meta['servicios_lineas'] = merged

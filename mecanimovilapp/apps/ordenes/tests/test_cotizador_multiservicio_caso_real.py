@@ -211,6 +211,54 @@ def _patch_base(side_effect_gemini):
     )
 
 
+def _buscar_desde_enrich(enrich):
+    """Simula la búsqueda web REAL del segundo plano usando el enrich simulado:
+    devuelve hits por nombre con precio de tienda (costo) y enlace."""
+    def _buscar(nombres, *, vehiculo=None, servicio_nombre='', **kw):
+        veh = vehiculo or {}
+        reps = [{'nombre': n} for n in nombres]
+        out = enrich(
+            reps,
+            modelo_vehiculo=veh.get('modelo') or '',
+            marca_vehiculo=veh.get('marca') or '',
+            anio_vehiculo=veh.get('anio') or '',
+        )
+        res = {}
+        for n, r in zip(nombres, out):
+            if str(r.get('url_producto') or '').strip() and int(r.get('precio_unitario_clp') or 0) > 0:
+                res[n] = {
+                    'nombre_buscado': n,
+                    'nombre_producto': r.get('nombre_producto') or n,
+                    'precio_clp': int(r.get('precio_unitario_clp') or 0),
+                    'url': r.get('url_producto'),
+                    'tienda': r.get('casa_repuesto_nombre') or '',
+                }
+        return res
+    return _buscar
+
+
+def _segundo_plano(res, enrich, taller=None):
+    from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.generador import (
+        completar_cotizacion_en_segundo_plano,
+    )
+    contenido = res['contenido']
+    ctx = {
+        'marca': VEHICULO_REAL['marca'],
+        'modelo': VEHICULO_REAL['modelo'],
+        'anio': VEHICULO_REAL['anio'],
+        'cilindraje': VEHICULO_REAL['cilindraje'],
+        'tipo_motor_efectivo': 'bencina',
+    }
+    nuevo, informe = completar_cotizacion_en_segundo_plano(
+        contenido,
+        ctx=ctx,
+        servicio_nombre=PEDIDO_REAL,
+        taller=taller,
+        buscar_fn=_buscar_desde_enrich(enrich),
+    )
+    return nuevo, informe
+
+
 class CotizadorMultiservicioCasoRealTests(SimpleTestCase):
     def test_vista_previa_sin_repetidos_y_titulo_completo(self):
         plan = interpretar_pedido_previo(
@@ -533,16 +581,13 @@ class CotizadorMultiservicioCasoRealTests(SimpleTestCase):
                 usar_web=True,
             )
 
-        self.assertTrue(res.get('completo'))
-        self.assertEqual(res.get('vueltas_completitud'), 2)
-        self.assertEqual(res.get('estrategias_intentadas'), ['busqueda_exacta_vehiculo', 'modelo_base_sin_version'])
-        # Vuelta 2 buscó SOLO el kit faltante (no volvió a buscar las pastillas ya resueltas)
-        self.assertEqual(len(llamadas_enrich), 2)
-        self.assertEqual(llamadas_enrich[1][0], 'BRAVO')
-        self.assertEqual(len(llamadas_enrich[1][1]), 1)
-        self.assertIn('embrague', llamadas_enrich[1][1][0].lower())
-
-        contenido = res['contenido']
+        # La respuesta síncrona ya no corre el ciclo: queda incompleta y sigue en segundo plano.
+        self.assertFalse(res.get('completo'))
+        self.assertEqual(len(llamadas_enrich), 1)
+        contenido, informe = _segundo_plano(res, _enrich_en_dos_vueltas, taller_30)
+        self.assertTrue(informe['completo'])
+        self.assertEqual(informe['motivo_fin'], 'completo')
+        self.assertIn('modelo_base_sin_version', informe['estrategias_intentadas'])
         self.assertTrue(contenido.get('margen_taller_configurado'))
         self.assertEqual(contenido.get('margen_taller_pct'), 30.0)
 
@@ -725,8 +770,10 @@ class CotizadorMultiservicioCasoRealTests(SimpleTestCase):
             )
 
         self.assertFalse(res.get('completo'))
+        contenido_bg, informe = _segundo_plano(res, _enrich_incompatible)
+        self.assertFalse(informe['completo'])
         kit = next(
-            r for r in res['contenido']['repuestos']
+            r for r in contenido_bg['repuestos']
             if r.get('origen') != 'sugerencia' and 'embrague' in str(r.get('nombre') or '').lower()
         )
         self.assertTrue(kit.get('compatibilidad_por_confirmar'))
@@ -788,9 +835,10 @@ class CotizadorMultiservicioCasoRealTests(SimpleTestCase):
                 usar_web=True,
             )
 
-        self.assertTrue(res.get('completo'))
+        contenido_bg, informe = _segundo_plano(res, _enrich_180k_luego_145k, taller_30)
+        self.assertTrue(informe['completo'])
         kit = next(
-            r for r in res['contenido']['repuestos']
+            r for r in contenido_bg['repuestos']
             if r.get('origen') != 'sugerencia' and 'embrague' in str(r.get('nombre') or '').lower()
         )
         # Costo real $145.000 y venta con 30% margen = $188.500 (no quedó pegado en $180.000 ni sin margen)

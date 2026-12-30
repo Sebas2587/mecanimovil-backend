@@ -1201,11 +1201,27 @@ def _tarifa_hora_taller(taller) -> int:
     return 0
 
 
+# Límite existente del pedido síncrono: el bloqueo de la vista generar-ia
+# (cache timeout=90) y el timeout de 90 s de la app. No es un valor nuevo.
+PRESUPUESTO_SINCRONO_TOTAL_S = 90.0
+
+
+def _queda_presupuesto_para_mano_obra(inicio: float) -> bool:
+    """El reintento de mano de obra solo corre si cabe dentro del presupuesto
+    total compartido: lo ya usado + su propio timeout máximo (ASISTENTE_COTIZACION_IA_TIMEOUT)."""
+    try:
+        timeout_mo = float(getattr(settings, 'ASISTENTE_COTIZACION_IA_TIMEOUT', 45) or 45)
+    except (TypeError, ValueError):
+        timeout_mo = 45.0
+    return (time.monotonic() - inicio) + timeout_mo <= PRESUPUESTO_SINCRONO_TOTAL_S
+
+
 def _completar_mano_obra_faltante(
     contenido: dict[str, Any],
     *,
     ctx: dict[str, Any],
     taller=None,
+    permitir_llamada: bool = True,
 ) -> tuple[dict[str, Any], int]:
     """Si algún servicio pedido quedó sin precio de mano de obra (<= 0),
     recalcula SOLO los faltantes en UNA llamada agrupada al modelo.
@@ -1224,7 +1240,7 @@ def _completar_mano_obra_faltante(
         and (int(lin.get('monto_clp') or 0) <= 0 or bool(lin.get('mano_obra_faltante_modelo')))
     ]
     llamadas_extra = 0
-    if faltantes:
+    if faltantes and permitir_llamada:
         tarifa_taller = _tarifa_hora_taller(taller)
         ya_cotizados = [
             f"- {lin.get('nombre')}: ${int(lin.get('monto_clp') or 0):,} CLP"
@@ -1681,6 +1697,7 @@ def generar_cotizacion_ia(
             'latencia_ms': 0,
         }
 
+    inicio_total_sincrono = time.monotonic()
     ctx = armar_contexto_cotizacion(
         conversation=conversation,
         servicio_nombre=servicio_nombre,
@@ -1856,11 +1873,20 @@ def generar_cotizacion_ia(
         servicio_nombre=servicio_nombre or str(contenido.get('servicio_nombre') or ''),
         vehiculo=ctx,
     )
-    contenido, llamadas_mo_extra = _completar_mano_obra_faltante(
-        contenido,
-        ctx=ctx,
-        taller=taller,
-    )
+    llamadas_mo_extra = 0
+    if _queda_presupuesto_para_mano_obra(inicio_total_sincrono):
+        contenido, llamadas_mo_extra = _completar_mano_obra_faltante(
+            contenido,
+            ctx=ctx,
+            taller=taller,
+        )
+    else:
+        contenido, _ = _completar_mano_obra_faltante(
+            contenido,
+            ctx=ctx,
+            taller=taller,
+            permitir_llamada=False,
+        )
     vueltas_completitud = 1
     estrategias_intentadas: list[str] = []
     t_bucle_inicio = time.monotonic()
@@ -1886,17 +1912,19 @@ def generar_cotizacion_ia(
                 usar_web=usar_web,
             )
             contenido['repuestos'] = reps
-            contenido, vueltas_completitud, estrategias_intentadas, extra_mo_bucle = _bucle_completar_cotizacion(
-                contenido,
-                ctx=ctx,
-                servicio_nombre=servicio_nombre or str(contenido.get('servicio_nombre') or ''),
-                taller=taller,
-                enriquecer_fn=enriquecer_repuestos_cotizacion,
-                usar_ml=enriquecer_ml,
-                usar_web=usar_web,
-                t_inicio=t_bucle_inicio,
-            )
-            llamadas_mo_extra += extra_mo_bucle
+            # El ciclo auditar -> completar -> auditar NO corre en la respuesta
+            # síncrona (podría superar el límite de 90 s de la app): lo ejecuta
+            # buscar_precios_web_cotizacion_task en segundo plano.
+            vueltas_completitud = 1
+            estrategias_intentadas = ['busqueda_exacta_vehiculo']
+            # Margen del taller una sola vez sobre lo ya resuelto con ficha (o
+            # adicional con precio). Un estimado sin enlace no congela costo.
+            _reps_m = list(contenido.get('repuestos') or [])
+            for _rep_m in _reps_m:
+                if isinstance(_rep_m, dict) and int(_rep_m.get('precio_unitario_clp') or 0) > 0:
+                    if str(_rep_m.get('url_producto') or '').strip() or str(_rep_m.get('origen') or '') == 'sugerencia':
+                        _aplicar_margen_seguro(_rep_m, taller)
+            contenido['repuestos'] = _reps_m
             reps = list(contenido.get('repuestos') or [])
             
             # PASO 2: Aplicar selección inteligente de casas a cada repuesto
@@ -2010,3 +2038,368 @@ def generar_cotizacion_ia(
         'completo': auditoria['completo'],
         'valores_estimativos': bool(contenido.get('valores_estimativos')),
     }
+
+
+# ---------------------------------------------------------------------------
+# Segundo plano: ciclo auditar -> completar -> auditar sobre la cotización guardada.
+# Lo ejecuta buscar_precios_web_cotizacion_task (cola existente), nunca la
+# respuesta síncrona de generar-ia.
+# ---------------------------------------------------------------------------
+
+def linea_protegida_por_taller(rep: dict[str, Any]) -> bool:
+    """True si el taller fijó el precio: no se reemplaza en segundo plano."""
+    if not isinstance(rep, dict):
+        return False
+    if rep.get('editado_por_taller') or rep.get('editado_manualmente') or rep.get('costo_registrado_clp'):
+        return True
+    return str(rep.get('certeza') or '').strip().lower() == 'confirmado'
+
+
+def _firma_linea(rep: Any) -> tuple:
+    if not isinstance(rep, dict):
+        return (rep,)
+    return (
+        int(rep.get('precio_unitario_clp') or 0),
+        str(rep.get('nombre') or ''),
+        str(rep.get('cantidad') or ''),
+        str(rep.get('estado_sugerencia') or ''),
+        str(rep.get('certeza') or ''),
+    )
+
+
+def _firma_mo(lin: Any) -> tuple:
+    if not isinstance(lin, dict):
+        return (lin,)
+    return (str(lin.get('nombre') or ''), lin.get('monto_clp'), str(lin.get('estado_sugerencia') or ''))
+
+
+def fusionar_respetando_taller(
+    base_reps: list,
+    nuevas_reps: list,
+    actuales_reps: list,
+    base_mo: list,
+    nuevas_mo: list,
+    actuales_mo: list,
+) -> tuple[list, list, bool]:
+    """Aplica el resultado del trabajo en segundo plano SIN pisar lo que el taller
+    cambió mientras corría.
+
+    - base_*: estado al empezar el trabajo en segundo plano.
+    - nuevas_*: resultado calculado por el trabajo.
+    - actuales_*: estado guardado AHORA (puede incluir ediciones del taller).
+
+    Una línea que el taller borró sigue borrada; una que agregó se conserva; una
+    cuyo precio, nombre, cantidad, certeza o estado de sugerencia cambió respecto
+    de la base se conserva tal cual. Igual para mano de obra.
+    """
+    base_by = {str(r.get('id')): r for r in base_reps if isinstance(r, dict) and r.get('id')}
+    nueva_by = {str(r.get('id')): r for r in nuevas_reps if isinstance(r, dict) and r.get('id')}
+    out: list = []
+    hubo_cambio_taller = False
+    for act in actuales_reps:
+        if not isinstance(act, dict):
+            out.append(act)
+            continue
+        rid = str(act.get('id') or '')
+        base = base_by.get(rid) if rid else None
+        if base is None:
+            # Línea agregada por el taller durante el trabajo.
+            out.append(act)
+            continue
+        if _firma_linea(act) != _firma_linea(base) or linea_protegida_por_taller(act):
+            if _firma_linea(act) != _firma_linea(base):
+                hubo_cambio_taller = True
+            out.append(act)
+            continue
+        nueva = nueva_by.get(rid)
+        out.append(nueva if isinstance(nueva, dict) else act)
+    ids_actuales = {str(r.get('id')) for r in actuales_reps if isinstance(r, dict) and r.get('id')}
+    if any(rid not in ids_actuales for rid in base_by):
+        hubo_cambio_taller = True
+
+    base_mo_by = {str(l.get('id')): l for l in base_mo if isinstance(l, dict) and l.get('id')}
+    nueva_mo_by = {str(l.get('id')): l for l in nuevas_mo if isinstance(l, dict) and l.get('id')}
+    out_mo: list = []
+    if not base_mo_by:
+        # Sin ids no se puede emparejar con seguridad: si cambió algo, gana el taller.
+        if [_firma_mo(l) for l in actuales_mo] != [_firma_mo(l) for l in base_mo]:
+            out_mo = list(actuales_mo)
+            hubo_cambio_taller = True
+        else:
+            out_mo = list(nuevas_mo)
+    else:
+        for act in actuales_mo:
+            if not isinstance(act, dict):
+                out_mo.append(act)
+                continue
+            lid = str(act.get('id') or '')
+            base = base_mo_by.get(lid)
+            if base is None or _firma_mo(act) != _firma_mo(base) or act.get('editado_por_taller'):
+                if base is None or _firma_mo(act) != _firma_mo(base):
+                    hubo_cambio_taller = True
+                out_mo.append(act)
+                continue
+            nueva = nueva_mo_by.get(lid)
+            out_mo.append(nueva if isinstance(nueva, dict) else act)
+    return out, out_mo, hubo_cambio_taller
+
+
+def _hit_para_linea(resultados: dict, rep: dict[str, Any]) -> dict[str, Any] | None:
+    from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.enriquecer_repuestos import (
+        _clave_fuzzy,
+        _producto_es_la_pieza,
+    )
+
+    rid = str(rep.get('id') or '')
+    nombre = str(rep.get('nombre') or '')
+    hit = None
+    if rid:
+        hit = next(
+            (v for v in (resultados or {}).values()
+             if isinstance(v, dict) and str(v.get('linea_id') or '') == rid),
+            None,
+        )
+    if hit is None:
+        q = _clave_fuzzy(nombre)
+        cand = (resultados or {}).get(q)
+        if isinstance(cand, dict):
+            hit = cand
+    if hit is None:
+        nq = _clave_fuzzy(nombre)
+        for k, v in (resultados or {}).items():
+            if not isinstance(v, dict):
+                continue
+            if _clave_fuzzy(str(v.get('nombre_buscado') or '')) == nq or str(k) == nq:
+                hit = v
+                break
+    if not isinstance(hit, dict):
+        return None
+    if not _producto_es_la_pieza(nombre, str(hit.get('nombre_producto') or ''), fuente='web'):
+        return None
+    if int(hit.get('precio_clp') or 0) <= 0 or not str(hit.get('url') or '').strip():
+        return None
+    return hit
+
+
+def completar_cotizacion_en_segundo_plano(
+    contenido: dict[str, Any],
+    *,
+    ctx: dict[str, Any],
+    servicio_nombre: str,
+    taller=None,
+    buscar_fn=None,
+    estrategias_previas: list[str] | None = None,
+    cancelada_fn=None,
+    t_inicio: float | None = None,
+    presupuesto_s: float | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Ciclo auditar -> completar solo lo que falta -> auditar, en segundo plano.
+
+    Cubre mano de obra pendiente (aunque no falte ningún repuesto), repuestos
+    pedidos sin ficha y adicionales sugeridos pendientes sin precio. Cada
+    estrategia sale del caso y hace una búsqueda web REAL con esos parámetros.
+    Un resultado de búsqueda ampliada solo se acepta si la ficha confirma
+    vehículo, año y motor; si no, queda «por confirmar compatibilidad».
+    Termina al completar, al agotar estrategias nuevas, al agotar el presupuesto
+    existente o si el taller canceló. Devuelve (contenido, informe).
+    """
+    from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.explicacion_y_plan import (
+        deduplicar_mano_obra_lineas,
+        deduplicar_repuestos,
+    )
+
+    if buscar_fn is None:
+        from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.busqueda_web_repuestos import (
+            buscar_repuestos_web,
+        )
+        buscar_fn = buscar_repuestos_web
+
+    t0 = time.monotonic() if t_inicio is None else t_inicio
+    limite = _presupuesto_tiempo_bucle_s() if presupuesto_s is None else float(presupuesto_s)
+    previas = [str(e) for e in (estrategias_previas or [])]
+    intentadas: list[str] = []
+    llamadas_busqueda = 0
+    llamadas_modelo = 0
+    vueltas = 0
+    motivo_fin = ''
+    tipo_motor = str(ctx.get('tipo_motor_efectivo') or ctx.get('tipo_motor') or '')
+
+    reps = [dict(r) if isinstance(r, dict) else r for r in (contenido.get('repuestos') or [])]
+    margen_pct = _margen_taller_pct(taller)
+    for rep in reps:
+        if not isinstance(rep, dict) or linea_protegida_por_taller(rep):
+            continue
+        url = str(rep.get('url_producto') or '').strip()
+        costo = int(rep.get('costo_estimado_clp') or 0)
+        precio = int(rep.get('precio_unitario_clp') or 0)
+        if not url:
+            # Estimado sin enlace: su costo congelado no debe bloquear el margen
+            # cuando aparezca la ficha real.
+            if costo:
+                rep['_costo_sin_url'] = True
+            continue
+        if precio <= 0 or not margen_pct:
+            continue
+        venta = round(costo * (1 + margen_pct / 100)) if costo else 0
+        if costo and abs(precio - venta) <= 1:
+            continue  # margen ya aplicado una vez
+        if costo and abs(precio - costo) > 1:
+            # La búsqueda guardó el precio de tienda pero dejó el costo estimado viejo.
+            rep['costo_estimado_clp'] = precio
+        _aplicar_margen_seguro(rep, taller)
+    contenido = {**contenido, 'repuestos': reps}
+
+    def _faltantes_busqueda(aud: dict[str, Any]) -> list[dict[str, Any]]:
+        out = []
+        for r in aud['repuestos_sin_ficha'] + aud['adicionales_sin_precio']:
+            if not linea_protegida_por_taller(r):
+                out.append(r)
+        return out
+
+    while True:
+        auditoria = _auditar_completitud_cotizacion(contenido)
+        if auditoria['completo']:
+            motivo_fin = 'completo'
+            break
+        if callable(cancelada_fn) and cancelada_fn():
+            motivo_fin = 'cancelada'
+            break
+        if (time.monotonic() - t0) >= limite:
+            motivo_fin = 'presupuesto'
+            break
+
+        hizo_algo = False
+        vueltas += 1
+
+        mo_pend = [
+            l for l in auditoria['servicios_faltantes']
+            if isinstance(l, dict) and not l.get('editado_por_taller')
+        ]
+
+        # 1) Siguiente estrategia nueva derivada del caso.
+        faltantes = _faltantes_busqueda(auditoria)
+        faltan_ahora = bool(faltantes)
+        if not faltantes:
+            if 'mano_obra_reintento' in previas or 'mano_obra_reintento' in intentadas or not mo_pend:
+                motivo_fin = 'estrategias_agotadas'
+                break
+        estrategias = _construir_estrategias_caso(faltantes, ctx)
+        siguiente = None
+        for est in estrategias:
+            if est[0] not in previas and est[0] not in intentadas:
+                siguiente = est
+                break
+        if siguiente is None:
+            if mo_pend and 'mano_obra_reintento' not in previas and 'mano_obra_reintento' not in intentadas:
+                faltan_ahora = False
+                faltantes = []
+                # cae al reintento de mano de obra
+            else:
+                motivo_fin = 'estrategias_agotadas'
+                break
+        if siguiente is not None:
+            nombre_est, params_est, validar_compat = siguiente
+            intentadas.append(nombre_est)
+
+            nombres: list[str] = []
+            ids_faltantes = []
+            for r in faltantes:
+                nom = str(r.get('nombre') or '').strip()
+                if nombre_est == 'terminos_sin_marca_comercial' and r.get('marca_repuesto'):
+                    nom = re.sub(re.escape(str(r['marca_repuesto']).strip()), '', nom, flags=re.IGNORECASE).strip() or nom
+                if nombre_est == 'codigo_parte_oem' and str(r.get('codigo_parte') or '').strip():
+                    nom = f"{nom} {str(r.get('codigo_parte')).strip()}".strip()
+                if nom and nom not in nombres:
+                    nombres.append(nom)
+                ids_faltantes.append((r, nom))
+            if not nombres:
+                continue
+            try:
+                llamadas_busqueda += 1
+                resultados = buscar_fn(
+                    nombres,
+                    vehiculo={
+                        'marca': params_est['marca_vehiculo'],
+                        'modelo': params_est['modelo_vehiculo'],
+                        'anio': params_est['anio_vehiculo'],
+                        'cilindraje': params_est['cilindraje'],
+                        'tipo_motor': tipo_motor,
+                    },
+                    servicio_nombre=servicio_nombre,
+                ) or {}
+            except Exception as exc:
+                logger.warning('completar_segundo_plano estrategia=%s falló: %s', nombre_est, exc)
+                continue
+
+            reps = list(contenido.get('repuestos') or [])
+            for orig, nom_buscado in ids_faltantes:
+                idx = next((i for i, r in enumerate(reps) if r is orig or (
+                    isinstance(r, dict) and orig.get('id') and str(r.get('id')) == str(orig.get('id'))
+                )), None)
+                if idx is None:
+                    continue
+                actual = reps[idx]
+                if linea_protegida_por_taller(actual):
+                    continue
+                hit = _hit_para_linea(resultados, {**actual, 'nombre': nom_buscado})
+                if hit is None and nom_buscado != str(actual.get('nombre') or ''):
+                    hit = _hit_para_linea(resultados, actual)
+                if hit is None:
+                    continue
+                nuevo = dict(actual)
+                nuevo['url_producto'] = str(hit.get('url') or '')
+                nuevo['nombre_producto'] = str(hit.get('nombre_producto') or '')
+                nuevo['precio_unitario_clp'] = int(hit.get('precio_clp') or 0)
+                nuevo['fuente_marketplace'] = 'web'
+                nuevo['precio_estimado'] = False
+                if hit.get('tienda'):
+                    nuevo['casa_repuesto_nombre'] = str(hit.get('tienda'))
+                if hit.get('marca_repuesto'):
+                    nuevo['marca_repuesto'] = str(hit.get('marca_repuesto'))
+                if hit.get('compatibilidad'):
+                    nuevo['compatibilidad'] = str(hit.get('compatibilidad'))
+                if validar_compat and not _ficha_confirma_compatibilidad(nuevo, ctx):
+                    nuevo['compatibilidad'] = 'por_confirmar'
+                    nuevo['compatibilidad_por_confirmar'] = True
+                    nuevo['precio_por_confirmar'] = True
+                    nuevo['motivo_compatibilidad'] = (
+                        f'Resultado de búsqueda ampliada ({nombre_est}) sin confirmación explícita '
+                        f'de vehículo/año/motor en la ficha; confirmar compatibilidad.'
+                    )
+                else:
+                    nuevo['compatibilidad_por_confirmar'] = False
+                    nuevo.pop('motivo_compatibilidad', None)
+                    nuevo['precio_por_confirmar'] = False
+                _aplicar_margen_seguro(nuevo, taller, reemplazar_costo_no_verificado=True)
+                reps[idx] = nuevo
+            contenido = {
+                **contenido,
+                'repuestos': deduplicar_repuestos(reps),
+                'servicios_lineas': deduplicar_mano_obra_lineas(list(contenido.get('servicios_lineas') or [])),
+            }
+
+        # 2) Mano de obra pendiente: un reintento agrupado por ejecución.
+        if mo_pend and 'mano_obra_reintento' not in previas and 'mano_obra_reintento' not in intentadas and not faltan_ahora:
+            intentadas.append('mano_obra_reintento')
+            contenido, extra = _completar_mano_obra_faltante(contenido, ctx=ctx, taller=taller)
+            llamadas_modelo += extra
+            hizo_algo = True
+            auditoria = _auditar_completitud_cotizacion(contenido)
+            if auditoria['completo']:
+                motivo_fin = 'completo'
+                break
+
+    for rep in contenido.get('repuestos') or []:
+        if isinstance(rep, dict):
+            rep.pop('_costo_sin_url', None)
+    auditoria = _auditar_completitud_cotizacion(contenido)
+    informe = {
+        'completo': bool(auditoria['completo']),
+        'motivo_fin': motivo_fin or 'estrategias_agotadas',
+        'estrategias_intentadas': previas + [e for e in intentadas if e not in previas],
+        'vueltas': vueltas,
+        'llamadas_busqueda': llamadas_busqueda,
+        'llamadas_modelo': llamadas_modelo,
+        'que_falta': auditoria['que_falta'],
+    }
+    return contenido, informe
