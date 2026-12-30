@@ -535,6 +535,68 @@ def _pad_web_no_sirve(rep: dict, cot) -> bool:
     )
 
 
+def _parse_iso_dt(valor):
+    from django.utils.dateparse import parse_datetime
+
+    if not valor:
+        return None
+    dt = valor if hasattr(valor, 'tzinfo') else parse_datetime(str(valor).strip())
+    if dt is None:
+        return None
+    if timezone.is_naive(dt):
+        return timezone.make_aware(dt, timezone.get_current_timezone())
+    return dt
+
+
+def _linea_editada_despues(rep: dict, inicio_tarea) -> bool:
+    if not isinstance(rep, dict) or inicio_tarea is None:
+        return False
+    dt_inicio = _parse_iso_dt(inicio_tarea)
+    dt_edit = _parse_iso_dt(rep.get('editado_en'))
+    if dt_inicio is None or dt_edit is None:
+        return False
+    return dt_edit > dt_inicio
+
+
+def _merge_repuestos_worker(
+    actuales: list,
+    reps_enriquecidos: list,
+    *,
+    inicio_tarea=None,
+) -> tuple[list, dict[int, dict]]:
+    """Conserva la versión actual de una línea si es firme o fue editada tras iniciar la tarea."""
+    from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.resolver_precio import (
+        linea_es_firme,
+    )
+
+    by_id = {
+        str(r.get('id')): r
+        for r in (reps_enriquecidos or [])
+        if isinstance(r, dict) and r.get('id')
+    }
+    merged_save: list = []
+    preservados: dict[int, dict] = {}
+    for i, rep in enumerate(actuales or []):
+        if not isinstance(rep, dict):
+            merged_save.append(rep)
+            continue
+        if linea_es_firme(rep) or _linea_editada_despues(rep, inicio_tarea):
+            copia = dict(rep)
+            merged_save.append(copia)
+            preservados[i] = copia
+            continue
+        rid = str(rep.get('id') or '')
+        src = by_id.get(rid) if rid else None
+        # Sin id no se toma la línea de al lado: un filtro agregado en el
+        # medio desplazaba pastillas y les escribía el aceite.
+        if src is None and not rid and i < len(reps_enriquecidos):
+            otro = reps_enriquecidos[i]
+            if isinstance(otro, dict) and not otro.get('id'):
+                src = otro
+        merged_save.append(src if isinstance(src, dict) else rep)
+    return merged_save, preservados
+
+
 @shared_task(bind=True, max_retries=1, default_retry_delay=30)
 def buscar_precios_web_cotizacion_task(self, cotizacion_id: int):
     """Enriquece cotización con precios/marcas/tiendas vía Gemini URL Context.
@@ -624,6 +686,7 @@ def buscar_precios_web_cotizacion_task(self, cotizacion_id: int):
             return {'ok': False, 'reason': 'cancelada'}
         if cot.estado not in ('borrador', 'aceptada', 'enviada'):
             return {'ok': False, 'reason': 'estado', 'estado': cot.estado}
+        inicio_tarea = timezone.now()
         task_id = str(getattr(getattr(self, 'request', None), 'id', '') or '')
         if task_id and str((cot.metadata or {}).get('busqueda_web_task_id') or '') != task_id:
             meta_task = dict(cot.metadata or {})
@@ -1247,59 +1310,22 @@ def buscar_precios_web_cotizacion_task(self, cotizacion_id: int):
         )
 
         _abortar_si_cancelada()
-        progreso_lineas = [
-            r for r in reps_enriquecidos
-            if isinstance(r, dict) and (not cand_ids or str(r.get('id') or '') in cand_ids)
-        ] or list(candidatos)
-        meta = dict(cot.metadata or {})
-        meta['busqueda_web_estado'] = 'ok' if (resultados or upserts) else 'sin_resultados'
-        meta['busqueda_web_en'] = timezone.now().isoformat()
-        meta.pop('busqueda_web_ids', None)
-        meta['valores_estimativos'] = any(
-            bool(r.get('precio_estimado', True)) for r in reps_enriquecidos
-        ) if reps_enriquecidos else True
-        meta['busqueda_web_progreso'] = construir_progreso_busqueda(
-            paso='listo',
-            detalle=(
-                'Precios listos. Revisa las líneas sin referencia antes de enviar.'
-                if any(
-                    _to_int_clp(r.get('precio_unitario_clp')) <= 0
-                    for r in progreso_lineas
-                )
-                else 'Cada pieza quedó con casa y monto de referencia.'
-            ),
-            fuentes=['Catálogo del taller', 'Historial del taller', 'Tiendas .cl'],
-            lineas=lineas_progreso_desde_repuestos(
-                progreso_lineas,
-                resultados=resultados,
-                terminado=True,
-            ),
-        )
-
-        cot.refresh_from_db(fields=['repuestos'])
+        cot.refresh_from_db(fields=['repuestos', 'metadata'])
+        if str((cot.metadata or {}).get('busqueda_web_estado') or '') == 'cancelada':
+            raise BusquedaWebCancelada()
         actuales = list(cot.repuestos or [])
-        by_id = {
-            str(r.get('id')): r
-            for r in reps_enriquecidos
-            if isinstance(r, dict) and r.get('id')
-        }
-        merged_save = []
-        for i, rep in enumerate(actuales):
-            if not isinstance(rep, dict):
-                merged_save.append(rep)
-                continue
-            rid = str(rep.get('id') or '')
-            src = by_id.get(rid) if rid else None
-            # Sin id no se toma la línea de al lado: un filtro agregado en el
-            # medio desplazaba pastillas y les escribía el aceite.
-            if src is None and not rid and i < len(reps_enriquecidos):
-                otro = reps_enriquecidos[i]
-                if isinstance(otro, dict) and not otro.get('id'):
-                    src = otro
-            merged_save.append(src if isinstance(src, dict) else rep)
+        merged_save, preservados = _merge_repuestos_worker(
+            actuales,
+            reps_enriquecidos,
+            inicio_tarea=inicio_tarea,
+        )
         cot.repuestos = merged_save
         from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.resolver_precio import (
             aplicar_techo_ia_en_repuestos,
+            linea_es_firme,
+        )
+        from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.revision_sugerencias import (
+            linea_cuenta_en_total,
         )
 
         cot.repuestos = aplicar_techo_ia_en_repuestos(list(cot.repuestos or []))
@@ -1360,7 +1386,48 @@ def buscar_precios_web_cotizacion_task(self, cotizacion_id: int):
                 exc,
                 exc_info=True,
             )
-        
+
+        if preservados:
+            reps_post = list(cot.repuestos or [])
+            for idx_p, orig_p in preservados.items():
+                if idx_p < len(reps_post):
+                    reps_post[idx_p] = dict(orig_p)
+            cot.repuestos = reps_post
+
+        progreso_lineas = [
+            r for r in (cot.repuestos or [])
+            if isinstance(r, dict) and (not cand_ids or str(r.get('id') or '') in cand_ids)
+        ] or list(candidatos)
+        meta = dict(cot.metadata or {})
+        meta['busqueda_web_estado'] = 'ok' if (resultados or upserts) else 'sin_resultados'
+        meta['busqueda_web_en'] = timezone.now().isoformat()
+        meta.pop('busqueda_web_ids', None)
+        cobradas_final = [
+            r for r in (cot.repuestos or [])
+            if isinstance(r, dict) and linea_cuenta_en_total(r)
+        ]
+        meta['valores_estimativos'] = any(
+            not linea_es_firme(r) and bool(r.get('precio_estimado', True))
+            for r in cobradas_final
+        ) if cobradas_final else True
+        meta['busqueda_web_progreso'] = construir_progreso_busqueda(
+            paso='listo',
+            detalle=(
+                'Precios listos. Revisa las líneas sin referencia antes de enviar.'
+                if any(
+                    _to_int_clp(r.get('precio_unitario_clp')) <= 0
+                    for r in progreso_lineas
+                )
+                else 'Cada pieza quedó con casa y monto de referencia.'
+            ),
+            fuentes=['Catálogo del taller', 'Historial del taller', 'Tiendas .cl'],
+            lineas=lineas_progreso_desde_repuestos(
+                progreso_lineas,
+                resultados=resultados,
+                terminado=True,
+            ),
+        )
+
         aplicar_totales_cotizacion(cot)
         _abortar_si_cancelada()
         cot.metadata = meta
@@ -1388,8 +1455,8 @@ def buscar_precios_web_cotizacion_task(self, cotizacion_id: int):
         cot.refresh_from_db(fields=['repuestos', 'metadata'])
         nota_kw = contexto_nota_cotizacion(cot)
         saneados = [
-            sanear_notas_linea(r, **nota_kw) if isinstance(r, dict) else r
-            for r in (cot.repuestos or [])
+            r if i in preservados else (sanear_notas_linea(r, **nota_kw) if isinstance(r, dict) else r)
+            for i, r in enumerate(cot.repuestos or [])
         ]
         meta_final = dict(cot.metadata or {})
         progreso = dict(meta_final.get('busqueda_web_progreso') or {})

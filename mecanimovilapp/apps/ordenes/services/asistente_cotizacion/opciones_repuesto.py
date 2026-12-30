@@ -393,7 +393,12 @@ def aplicar_usar_opcion(
         linea['especificacion'] = op['especificacion']
     if op.get('imagen_url'):
         linea['imagen_url'] = op['imagen_url']
-    linea['precio_capturado_en'] = timezone.now().isoformat()
+    now_iso = timezone.now().isoformat()
+    linea['precio_capturado_en'] = now_iso
+    if usuario is not None:
+        linea['origen_precio'] = 'taller'
+        linea['aceptado_por_taller'] = True
+        linea['editado_en'] = now_iso
     linea.pop('motivo_sin_precio', None)
     linea['fuentes_n'] = max(1, _to_int_clp(linea.get('fuentes_n')) or 1)
     linea['fuentes_detalle'] = [{
@@ -405,4 +410,13 @@ def aplicar_usar_opcion(
     }]
     reps[idx] = linea
     cotizacion.repuestos = reps
+    if usuario is not None:
+        from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.revision_sugerencias import (
+            cerrar_dudas_precio_lineas_firmes,
+        )
+
+        cotizacion.metadata = cerrar_dudas_precio_lineas_firmes(
+            getattr(cotizacion, 'metadata', None),
+            reps,
+        )
     return linea

@@ -120,6 +120,9 @@ class RepuestoCotizacionSerializer(serializers.Serializer):
         allow_blank=True,
         default='',
     )
+    origen_precio = serializers.CharField(required=False, allow_blank=True, default='')
+    aceptado_por_taller = serializers.BooleanField(required=False, default=False)
+    editado_en = serializers.CharField(required=False, allow_blank=True, default='')
     precio_min_clp = serializers.IntegerField(required=False, min_value=0)
     precio_max_clp = serializers.IntegerField(required=False, min_value=0)
     fuentes_n = serializers.IntegerField(required=False, min_value=0)
