@@ -18,6 +18,14 @@ from mecanimovilapp.apps.ordenes.services.cotizacion_publica import (
     serializar_cotizacion_publica,
 )
 from mecanimovilapp.apps.ordenes.throttling import CotizacionPublicaThrottle
+from django.db import transaction
+from mecanimovilapp.apps.ordenes.services.vista_cliente_v7 import (
+    agendar_cotizacion_publica_v7,
+    aplicar_aprobacion_parcial,
+    disponibilidad_publica_v7,
+    enriquecer_publico_v7,
+    recalcular_seleccion_publica,
+)
 from mecanimovilapp.apps.servicios.calculo_precios_v7 import calcular_total
 
 # v7 parte 5: datos que nunca ve el cliente.
@@ -33,7 +41,7 @@ def _limpiar_v7(obj):
     return obj
 
 
-def _publico_v7(payload):
+def _publico_v7(payload, cotizacion=None):
     """Quita datos privados y agrega neto e IVA con el cálculo compartido v7."""
     if not isinstance(payload, dict):
         return payload
@@ -46,8 +54,10 @@ def _publico_v7(payload):
         r = calcular_total(total, 0, 'ninguno', 0, 'total')
         data['neto'] = r['neto']
         data['iva'] = r['iva']
+    if cotizacion is not None:
+        data = _limpiar_v7(enriquecer_publico_v7(cotizacion, data))
     if isinstance(data.get('cotizacion'), dict):
-        data['cotizacion'] = _publico_v7(data['cotizacion'])
+        data['cotizacion'] = _publico_v7(data['cotizacion'], cotizacion)
     return data
 
 
@@ -95,12 +105,12 @@ class CotizacionPublicaDetailView(views.APIView):
                     'error': 'Este enlace de cotización ha expirado',
                     'codigo': 'enlace_expirado',
                     'expirado': True,
-                    'cotizacion': _publico_v7(serializar_cotizacion_publica(cotizacion, request)),
+                    'cotizacion': _publico_v7(serializar_cotizacion_publica(cotizacion, request), cotizacion),
                 },
                 status.HTTP_410_GONE,
             )
         marcar_visto(cotizacion)
-        return _respuesta_publica(_publico_v7(serializar_cotizacion_publica(cotizacion, request)))
+        return _respuesta_publica(_publico_v7(serializar_cotizacion_publica(cotizacion, request), cotizacion))
 
 
 class CotizacionPublicaAceptarView(views.APIView):
@@ -134,7 +144,7 @@ class CotizacionPublicaAceptarView(views.APIView):
                 {
                     'error': _MSG_EMISION_PENDIENTE,
                     'codigo': 'emision_pendiente',
-                    'cotizacion': _publico_v7(serializar_cotizacion_publica(cotizacion, request)),
+                    'cotizacion': _publico_v7(serializar_cotizacion_publica(cotizacion, request), cotizacion),
                 },
                 status=status.HTTP_409_CONFLICT,
             )
@@ -143,16 +153,26 @@ class CotizacionPublicaAceptarView(views.APIView):
                 {
                     'message': 'Esta cotización ya fue respondida',
                     'estado': cotizacion.estado,
-                    'cotizacion': _publico_v7(serializar_cotizacion_publica(cotizacion, request)),
+                    'cotizacion': _publico_v7(serializar_cotizacion_publica(cotizacion, request), cotizacion),
                 },
                 status=status.HTTP_200_OK,
             )
+        body = request.data if isinstance(request.data, dict) else {}
+        servicios_ids = body.get('servicios_ids') if 'servicios_ids' in body else None
+        repuestos_ids = body.get('repuestos_ids') if 'repuestos_ids' in body else None
         try:
-            cotizacion, cita = aceptar_cotizacion_publica(cotizacion)
+            with transaction.atomic():
+                if servicios_ids is not None or repuestos_ids is not None:
+                    aplicar_aprobacion_parcial(
+                        cotizacion,
+                        servicios_ids=servicios_ids,
+                        repuestos_ids=repuestos_ids,
+                    )
+                cotizacion, cita = aceptar_cotizacion_publica(cotizacion)
         except ValueError as exc:
             return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         on_cotizacion_respondida(cotizacion, 'aceptar', cita_id=cita.id if cita else None)
-        data = _publico_v7(serializar_cotizacion_publica(cotizacion, request))
+        data = _publico_v7(serializar_cotizacion_publica(cotizacion, request), cotizacion)
         if cita is not None and not cotizacion.es_cotizacion_adicional:
             data['cita_id'] = cita.id
             data['horario_por_confirmar'] = True
@@ -188,7 +208,7 @@ class CotizacionPublicaRechazarView(views.APIView):
                 {
                     'error': _MSG_EMISION_PENDIENTE,
                     'codigo': 'emision_pendiente',
-                    'cotizacion': _publico_v7(serializar_cotizacion_publica(cotizacion, request)),
+                    'cotizacion': _publico_v7(serializar_cotizacion_publica(cotizacion, request), cotizacion),
                 },
                 status=status.HTTP_409_CONFLICT,
             )
@@ -197,7 +217,7 @@ class CotizacionPublicaRechazarView(views.APIView):
                 {
                     'message': 'Esta cotización ya fue respondida',
                     'estado': cotizacion.estado,
-                    'cotizacion': _publico_v7(serializar_cotizacion_publica(cotizacion, request)),
+                    'cotizacion': _publico_v7(serializar_cotizacion_publica(cotizacion, request), cotizacion),
                 },
                 status=status.HTTP_200_OK,
             )
@@ -206,7 +226,7 @@ class CotizacionPublicaRechazarView(views.APIView):
         except ValueError as exc:
             return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         on_cotizacion_respondida(cotizacion, 'rechazar')
-        return Response(_publico_v7(serializar_cotizacion_publica(cotizacion, request)))
+        return Response(_publico_v7(serializar_cotizacion_publica(cotizacion, request), cotizacion))
 
 
 class CotizacionPublicaPdfView(views.APIView):
@@ -228,3 +248,84 @@ class CotizacionPublicaPdfView(views.APIView):
         response['Content-Disposition'] = f'attachment; filename="Cotizacion-{folio}.pdf"'
         response['Cache-Control'] = _CACHE_PUBLICA
         return response
+
+
+class CotizacionPublicaCalcularView(views.APIView):
+    """Recalcula en vivo una selección parcial del cliente con calcular_total (sin sesión)."""
+    permission_classes = [permissions.AllowAny]
+    throttle_classes = [CotizacionPublicaThrottle]
+
+    def post(self, request, token=None):
+        cotizacion = (
+            CotizacionCanal.objects.select_related(*_TALLER_RELATED)
+            .filter(token=token)
+            .first()
+        )
+        if cotizacion is None:
+            return Response({'error': 'Cotización no encontrada'}, status=status.HTTP_404_NOT_FOUND)
+        if marcar_cotizacion_expirada_si_corresponde(cotizacion) and cotizacion.estado == 'expirada':
+            return Response({'error': 'Este enlace de cotización ha expirado', 'codigo': 'enlace_expirado'}, status=status.HTTP_410_GONE)
+        body = request.data if isinstance(request.data, dict) else {}
+        servicios_ids = body.get('servicios_ids') if 'servicios_ids' in body else None
+        repuestos_ids = body.get('repuestos_ids') if 'repuestos_ids' in body else None
+        try:
+            res = recalcular_seleccion_publica(cotizacion, servicios_ids=servicios_ids, repuestos_ids=repuestos_ids)
+        except ValueError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return _respuesta_publica(_limpiar_v7({
+            'calculo': res['calculo'],
+            'es_parcial': res['es_parcial'],
+            'servicios_ids': res['servicios_ids'],
+            'repuestos_ids': res['repuestos_ids'],
+        }))
+
+
+class CotizacionPublicaDisponibilidadView(views.APIView):
+    """Horarios disponibles reales del taller para agendar desde el enlace público."""
+    permission_classes = [permissions.AllowAny]
+    throttle_classes = [CotizacionPublicaThrottle]
+
+    def get(self, request, token=None):
+        cotizacion = (
+            CotizacionCanal.objects.select_related(*_TALLER_RELATED)
+            .filter(token=token)
+            .first()
+        )
+        if cotizacion is None:
+            return Response({'error': 'Cotización no encontrada'}, status=status.HTTP_404_NOT_FOUND)
+        if marcar_cotizacion_expirada_si_corresponde(cotizacion) and cotizacion.estado == 'expirada':
+            return Response({'error': 'Este enlace de cotización ha expirado', 'codigo': 'enlace_expirado'}, status=status.HTTP_410_GONE)
+        return _respuesta_publica(_limpiar_v7(disponibilidad_publica_v7(cotizacion)))
+
+
+class CotizacionPublicaAgendarView(views.APIView):
+    """Confirma día y hora del taller desde el enlace público, sin dobles reservas."""
+    permission_classes = [permissions.AllowAny]
+    throttle_classes = [CotizacionPublicaThrottle]
+
+    def post(self, request, token=None):
+        cotizacion = (
+            CotizacionCanal.objects.select_related(*_TALLER_RELATED)
+            .filter(token=token)
+            .first()
+        )
+        if cotizacion is None:
+            return Response({'error': 'Cotización no encontrada'}, status=status.HTTP_404_NOT_FOUND)
+        if marcar_cotizacion_expirada_si_corresponde(cotizacion) and cotizacion.estado == 'expirada':
+            return Response({'error': 'Este enlace de cotización ha expirado', 'codigo': 'enlace_expirado'}, status=status.HTTP_410_GONE)
+        body = request.data if isinstance(request.data, dict) else {}
+        try:
+            cita = agendar_cotizacion_publica_v7(
+                cotizacion,
+                fecha_str=body.get('fecha', ''),
+                hora_str=body.get('hora', ''),
+            )
+        except ValueError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        except PermissionError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_409_CONFLICT)
+        except FileExistsError as exc:
+            return Response({'error': str(exc), 'codigo': 'horario_ocupado'}, status=status.HTTP_409_CONFLICT)
+        data = _publico_v7(serializar_cotizacion_publica(cotizacion, request), cotizacion)
+        data['cita_id'] = cita.id
+        return _respuesta_publica(data)

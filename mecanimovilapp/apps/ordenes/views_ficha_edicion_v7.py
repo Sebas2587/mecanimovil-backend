@@ -169,6 +169,7 @@ def _edicion(cot):
         'comentario': _comentario(cot),
         'calculo': _calculo(mano, reps, d['tipo'], d['valor'], d['base'], modo),
         'total_guardado': int(cot.total_clp or 0),
+        'aprobacion_parcial': (cot.metadata or {}).get('aprobacion_parcial_v7') if isinstance(cot.metadata, dict) else None,
     }
 
 

@@ -18,6 +18,9 @@ from .views_cotizacion_publica import (
     CotizacionPublicaAceptarView,
     CotizacionPublicaDetailView,
     CotizacionPublicaPdfView,
+    CotizacionPublicaAgendarView,
+    CotizacionPublicaCalcularView,
+    CotizacionPublicaDisponibilidadView,
     CotizacionPublicaRechazarView,
 )
 from .views_vitrina_repuestos import (
@@ -131,6 +134,21 @@ urlpatterns = [
         'cotizaciones-publicas/<str:token>/rechazar/',
         CotizacionPublicaRechazarView.as_view(),
         name='cotizacion-publica-rechazar',
+    ),
+    path(
+        'cotizaciones-publicas/<str:token>/calcular/',
+        CotizacionPublicaCalcularView.as_view(),
+        name='cotizacion-publica-calcular',
+    ),
+    path(
+        'cotizaciones-publicas/<str:token>/disponibilidad/',
+        CotizacionPublicaDisponibilidadView.as_view(),
+        name='cotizacion-publica-disponibilidad',
+    ),
+    path(
+        'cotizaciones-publicas/<str:token>/agendar/',
+        CotizacionPublicaAgendarView.as_view(),
+        name='cotizacion-publica-agendar',
     ),
     path(
         'vitrinas-repuestos/<str:token>/',
