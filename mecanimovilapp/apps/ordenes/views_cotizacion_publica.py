@@ -18,6 +18,38 @@ from mecanimovilapp.apps.ordenes.services.cotizacion_publica import (
     serializar_cotizacion_publica,
 )
 from mecanimovilapp.apps.ordenes.throttling import CotizacionPublicaThrottle
+from mecanimovilapp.apps.servicios.calculo_precios_v7 import calcular_total
+
+# v7 parte 5: datos que nunca ve el cliente.
+_PRIVADOS_V7 = ('notas_internas', 'costo_interno', 'margen', 'comision', 'caja')
+
+
+def _limpiar_v7(obj):
+    """Quita recursivamente las claves privadas (también dentro de repuestos o líneas)."""
+    if isinstance(obj, dict):
+        return {k: _limpiar_v7(v) for k, v in obj.items() if k not in _PRIVADOS_V7}
+    if isinstance(obj, list):
+        return [_limpiar_v7(v) for v in obj]
+    return obj
+
+
+def _publico_v7(payload):
+    """Quita datos privados y agrega neto e IVA con el cálculo compartido v7."""
+    if not isinstance(payload, dict):
+        return payload
+    data = _limpiar_v7(payload)
+    try:
+        total = int(data.get('total_clp') or 0)
+    except (TypeError, ValueError):
+        total = 0
+    if total > 0 and 'neto' not in data:
+        r = calcular_total(total, 0, 'ninguno', 0, 'total')
+        data['neto'] = r['neto']
+        data['iva'] = r['iva']
+    if isinstance(data.get('cotizacion'), dict):
+        data['cotizacion'] = _publico_v7(data['cotizacion'])
+    return data
+
 
 _CACHE_PUBLICA = 'private, no-store, no-cache, must-revalidate'
 _MSG_EMISION_PENDIENTE = (
@@ -63,12 +95,12 @@ class CotizacionPublicaDetailView(views.APIView):
                     'error': 'Este enlace de cotización ha expirado',
                     'codigo': 'enlace_expirado',
                     'expirado': True,
-                    'cotizacion': serializar_cotizacion_publica(cotizacion, request),
+                    'cotizacion': _publico_v7(serializar_cotizacion_publica(cotizacion, request)),
                 },
                 status.HTTP_410_GONE,
             )
         marcar_visto(cotizacion)
-        return _respuesta_publica(serializar_cotizacion_publica(cotizacion, request))
+        return _respuesta_publica(_publico_v7(serializar_cotizacion_publica(cotizacion, request)))
 
 
 class CotizacionPublicaAceptarView(views.APIView):
@@ -102,7 +134,7 @@ class CotizacionPublicaAceptarView(views.APIView):
                 {
                     'error': _MSG_EMISION_PENDIENTE,
                     'codigo': 'emision_pendiente',
-                    'cotizacion': serializar_cotizacion_publica(cotizacion, request),
+                    'cotizacion': _publico_v7(serializar_cotizacion_publica(cotizacion, request)),
                 },
                 status=status.HTTP_409_CONFLICT,
             )
@@ -111,7 +143,7 @@ class CotizacionPublicaAceptarView(views.APIView):
                 {
                     'message': 'Esta cotización ya fue respondida',
                     'estado': cotizacion.estado,
-                    'cotizacion': serializar_cotizacion_publica(cotizacion, request),
+                    'cotizacion': _publico_v7(serializar_cotizacion_publica(cotizacion, request)),
                 },
                 status=status.HTTP_200_OK,
             )
@@ -120,7 +152,7 @@ class CotizacionPublicaAceptarView(views.APIView):
         except ValueError as exc:
             return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         on_cotizacion_respondida(cotizacion, 'aceptar', cita_id=cita.id if cita else None)
-        data = serializar_cotizacion_publica(cotizacion, request)
+        data = _publico_v7(serializar_cotizacion_publica(cotizacion, request))
         if cita is not None and not cotizacion.es_cotizacion_adicional:
             data['cita_id'] = cita.id
             data['horario_por_confirmar'] = True
@@ -156,7 +188,7 @@ class CotizacionPublicaRechazarView(views.APIView):
                 {
                     'error': _MSG_EMISION_PENDIENTE,
                     'codigo': 'emision_pendiente',
-                    'cotizacion': serializar_cotizacion_publica(cotizacion, request),
+                    'cotizacion': _publico_v7(serializar_cotizacion_publica(cotizacion, request)),
                 },
                 status=status.HTTP_409_CONFLICT,
             )
@@ -165,7 +197,7 @@ class CotizacionPublicaRechazarView(views.APIView):
                 {
                     'message': 'Esta cotización ya fue respondida',
                     'estado': cotizacion.estado,
-                    'cotizacion': serializar_cotizacion_publica(cotizacion, request),
+                    'cotizacion': _publico_v7(serializar_cotizacion_publica(cotizacion, request)),
                 },
                 status=status.HTTP_200_OK,
             )
@@ -174,7 +206,7 @@ class CotizacionPublicaRechazarView(views.APIView):
         except ValueError as exc:
             return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         on_cotizacion_respondida(cotizacion, 'rechazar')
-        return Response(serializar_cotizacion_publica(cotizacion, request))
+        return Response(_publico_v7(serializar_cotizacion_publica(cotizacion, request)))
 
 
 class CotizacionPublicaPdfView(views.APIView):
