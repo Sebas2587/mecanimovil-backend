@@ -451,13 +451,10 @@ class OfertaServicio(models.Model):
         self.precio_publicado_cliente = _clp(costo_total_sin_iva + iva)
         
         # Sin comisión de plataforma (eliminada el 31-12-2026; cobro por suscripción).
-        # Solo las ofertas nuevas quedan en 0: una oferta antigua que se vuelve a
-        # guardar conserva la comisión histórica con que se creó (ver save()).
-        if self._state.adding:
-            self.comision_mecanmovil = Decimal('0')
-            self.iva_sobre_comision = Decimal('0')
-            # Sin comisión, la ganancia neta es todo el costo sin IVA.
-            self.ganancia_neta_proveedor = _clp(costo_total_sin_iva)
+        # La oferta es el precio vigente del catálogo: aplica a ofertas nuevas y antiguas.
+        self.comision_mecanmovil = Decimal('0')
+        self.iva_sobre_comision = Decimal('0')
+        self.ganancia_neta_proveedor = _clp(costo_total_sin_iva)
         
         # Actualizar precios legacy para compatibilidad (peso entero)
         if self.tipo_servicio == 'con_repuestos':
@@ -467,26 +464,26 @@ class OfertaServicio(models.Model):
             self.precio_sin_repuestos = self.precio_publicado_cliente
             self.precio_con_repuestos = self.precio_publicado_cliente
 
-    CAMPOS_COMISION_HISTORICA = (
-        'comision_mecanmovil', 'iva_sobre_comision', 'ganancia_neta_proveedor',
-    )
+    @property
+    def ganancia_neta_vigente(self):
+        """Ganancia neta actual del proveedor: todo el costo sin IVA, sin comisión."""
+        from decimal import Decimal, ROUND_HALF_UP
+
+        costo = (self.costo_mano_de_obra_sin_iva or Decimal('0')) + (
+            self.costo_repuestos_sin_iva or Decimal('0')
+        )
+        return Decimal(str(costo)).quantize(Decimal('1'), rounding=ROUND_HALF_UP)
 
     def save(self, *args, **kwargs):
-        # Oferta antigua: conservar los montos de comisión guardados, aunque el
-        # guardado use update_fields o la instancia venga de un diferido (only/defer).
-        historicos = None
-        if not self._state.adding and self.pk is not None:
-            historicos = (
-                type(self).objects.filter(pk=self.pk)
-                .values(*self.CAMPOS_COMISION_HISTORICA)
-                .first()
-            )
         # Calcular precios automáticamente antes de guardar
         self.calcular_precios()
-        if historicos:
-            for campo, valor in historicos.items():
-                setattr(self, campo, valor)
         self.clean()
+        # Un guardado parcial también debe persistir que ya no hay comisión.
+        update_fields = kwargs.get('update_fields')
+        if update_fields:
+            kwargs['update_fields'] = set(update_fields) | {
+                'comision_mecanmovil', 'iva_sobre_comision', 'ganancia_neta_proveedor',
+            }
         super().save(*args, **kwargs)
     
     @property
