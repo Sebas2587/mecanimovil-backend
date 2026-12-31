@@ -8,6 +8,8 @@ from .views import (
 )
 
 # Configuración del router
+from .views_lista_precios_v7 import lista_precios, detalle_precio, calcular
+
 router = DefaultRouter()
 router.register(r'categorias', CategoriaServicioViewSet)
 router.register(r'servicios', ServicioViewSet)
@@ -22,6 +24,9 @@ router.register(r'fotos-servicios', FotoServicioViewSet, basename='fotos-servici
 # Alias: muchos clientes llaman GET /api/servicios/<pk>/ pero el router expone
 # /api/servicios/servicios/<pk>/ — este path evita 404 en producción.
 urlpatterns = [
+    path('lista-precios-v7/', lista_precios, name='lista-precios-v7'),
+    path('lista-precios-v7/calcular/', calcular, name='lista-precios-v7-calcular'),
+    path('lista-precios-v7/<int:oferta_id>/', detalle_precio, name='lista-precios-v7-detalle'),
     path(
         '<int:pk>/',
         ServicioViewSet.as_view({'get': 'retrieve'}),
