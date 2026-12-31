@@ -17,6 +17,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from mecanimovilapp.apps.ordenes.models import CitaAgendaPersonal, CotizacionCanal
+from mecanimovilapp.apps.ordenes.services.asociacion_repuestos_v7 import asociar_repuestos
 from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.mano_obra_lineas import (
     _lineas_crudas,
     monto_linea_mo,
@@ -98,6 +99,10 @@ def recalcular_seleccion_publica(
     lineas_mo = _lineas_mano_obra_publicas(cotizacion)
     reps = _repuestos_publicos(cotizacion)
 
+    for seleccion in (servicios_ids, repuestos_ids):
+        if seleccion is not None and not isinstance(seleccion, (list, tuple)):
+            raise ValueError('La selección de servicios y repuestos debe ser una lista.')
+
     if servicios_ids is None:
         mo_sel = lineas_mo
     else:
@@ -109,6 +114,21 @@ def recalcular_seleccion_publica(
     else:
         ids_rep = {str(x) for x in repuestos_ids}
         rep_sel = [r for r in reps if r['id'] in ids_rep]
+
+    asociaciones = asociar_repuestos(cotizacion, lineas_mo, reps)
+    ids_mo_sel = {l['id'] for l in mo_sel}
+    quitados = [
+        r for r in rep_sel
+        if asociaciones.get(r['id']) and asociaciones[r['id']] not in ids_mo_sel
+    ]
+    ids_quitados = {r['id'] for r in quitados}
+    rep_sel = [r for r in rep_sel if r['id'] not in ids_quitados]
+    aviso_repuestos = ''
+    if quitados:
+        aviso_repuestos = (
+            'Se quitaron repuestos de servicios no aprobados: '
+            + ', '.join(r['nombre'] for r in quitados) + '.'
+        )
 
     if not mo_sel and not rep_sel:
         raise ValueError('Debes aprobar al menos un servicio o repuesto.')
@@ -137,6 +157,11 @@ def recalcular_seleccion_publica(
     es_parcial = len(mo_sel) < len(lineas_mo) or len(rep_sel) < len(reps)
     return {
         'calculo': calc,
+        'repuestos_quitados': [
+            {'id': r['id'], 'nombre': r['nombre'], 'servicio_linea_id': asociaciones[r['id']]}
+            for r in quitados
+        ],
+        'aviso_repuestos': aviso_repuestos,
         'mano_obra_aprobada': mo_sel,
         'repuestos_aprobados': rep_sel,
         'servicios_ids': [l['id'] for l in mo_sel],
@@ -198,6 +223,10 @@ def aplicar_aprobacion_parcial(
         'total_aprobado_clp': calc['total_con_iva'],
         'respondido_en': timezone.now().isoformat(),
     }
+
+    if res['repuestos_quitados']:
+        meta['aprobacion_parcial_v7']['repuestos_quitados'] = res['repuestos_quitados']
+        meta['aprobacion_parcial_v7']['aviso_repuestos'] = res['aviso_repuestos']
 
     cotizacion.metadata = meta
     cotizacion.repuestos = nuevos_reps
@@ -461,38 +490,52 @@ def enriquecer_publico_v7(cotizacion: CotizacionCanal, data: dict) -> dict:
     aprob_parcial = meta.get('aprobacion_parcial_v7')
 
     # Conserva todos los campos públicos existentes (comentario, envases, etc.) y garantiza id/aprobado_cliente.
-    mo_map = {l['id']: l for l in _lineas_mano_obra_publicas(cotizacion)}
-    if isinstance(data.get('mano_obra_lineas'), list) and data['mano_obra_lineas']:
-        enr_mo = []
-        for i, lin in enumerate(data['mano_obra_lineas']):
-            if not isinstance(lin, dict):
-                continue
-            fila = dict(lin)
-            lid = str(fila.get('id') or f'mo-{i}')
-            fila['id'] = lid
-            fila.setdefault('aprobado_cliente', mo_map.get(lid, {}).get('aprobado_cliente', True))
-            enr_mo.append(fila)
-        data['mano_obra_lineas'] = enr_mo
-    else:
-        data['mano_obra_lineas'] = _lineas_mano_obra_publicas(cotizacion)
+    lineas_actuales = _lineas_mano_obra_publicas(cotizacion)
+    reps_actuales = _repuestos_publicos(cotizacion)
 
-    rep_map = {r['id']: r for r in _repuestos_publicos(cotizacion)}
-    if isinstance(data.get('repuestos'), list):
-        enr_rep = []
-        for i, rep in enumerate(data['repuestos']):
-            if not isinstance(rep, dict):
+    def _alinear(publicas, actuales, prefijo):
+        if not isinstance(publicas, list):
+            return [dict(x) for x in actuales]
+        salida = []
+        inicio = 0
+        for i, item in enumerate(publicas):
+            if not isinstance(item, dict):
                 continue
-            fila = dict(rep)
-            rid = str(fila.get('id') or f'rep-{i}')
-            fila['id'] = rid
-            cant = max(1, int(fila.get('cantidad') or 1))
-            unit = int(fila.get('precio_unitario_clp') or 0)
-            fila.setdefault('subtotal_clp', cant * unit)
-            fila.setdefault('aprobado_cliente', rep_map.get(rid, {}).get('aprobado_cliente', True))
-            enr_rep.append(fila)
-        data['repuestos'] = enr_rep
+            fila = dict(item)
+            encontrado = None
+            if fila.get('id'):
+                fid = str(fila['id'])
+            else:
+                # La vista pública omite los id; se empareja en orden con las líneas reales.
+                for j in range(inicio, len(actuales)):
+                    if str(actuales[j].get('nombre') or '').strip() == str(fila.get('nombre') or '').strip():
+                        encontrado = j
+                        break
+                if encontrado is not None:
+                    fid = actuales[encontrado]['id']
+                    inicio = encontrado + 1
+                else:
+                    fid = f'{prefijo}-{i}'
+            fila['id'] = fid
+            real = next((x for x in actuales if x['id'] == fid), {})
+            fila.setdefault('aprobado_cliente', real.get('aprobado_cliente', True))
+            salida.append(fila)
+        return salida
+
+    if isinstance(data.get('mano_obra_lineas'), list) and data['mano_obra_lineas']:
+        data['mano_obra_lineas'] = _alinear(data['mano_obra_lineas'], lineas_actuales, 'mo')
     else:
-        data['repuestos'] = _repuestos_publicos(cotizacion)
+        data['mano_obra_lineas'] = lineas_actuales
+
+    data['repuestos'] = _alinear(data.get('repuestos'), reps_actuales, 'rep')
+    asociaciones = asociar_repuestos(cotizacion, lineas_actuales, reps_actuales)
+    ids_publicos = {l['id'] for l in data['mano_obra_lineas']}
+    for fila in data['repuestos']:
+        cant = max(1, int(fila.get('cantidad') or 1))
+        unit = int(fila.get('precio_unitario_clp') or 0)
+        fila.setdefault('subtotal_clp', cant * unit)
+        sid = asociaciones.get(fila['id'])
+        fila['servicio_linea_id'] = sid if sid in ids_publicos else None
     if isinstance(aprob_parcial, dict):
         data['aprobacion_parcial'] = aprob_parcial
 

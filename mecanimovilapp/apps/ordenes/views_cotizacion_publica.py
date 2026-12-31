@@ -160,10 +160,11 @@ class CotizacionPublicaAceptarView(views.APIView):
         body = request.data if isinstance(request.data, dict) else {}
         servicios_ids = body.get('servicios_ids') if 'servicios_ids' in body else None
         repuestos_ids = body.get('repuestos_ids') if 'repuestos_ids' in body else None
+        seleccion_aplicada = None
         try:
             with transaction.atomic():
                 if servicios_ids is not None or repuestos_ids is not None:
-                    aplicar_aprobacion_parcial(
+                    seleccion_aplicada = aplicar_aprobacion_parcial(
                         cotizacion,
                         servicios_ids=servicios_ids,
                         repuestos_ids=repuestos_ids,
@@ -173,6 +174,10 @@ class CotizacionPublicaAceptarView(views.APIView):
             return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         on_cotizacion_respondida(cotizacion, 'aceptar', cita_id=cita.id if cita else None)
         data = _publico_v7(serializar_cotizacion_publica(cotizacion, request), cotizacion)
+        if seleccion_aplicada and seleccion_aplicada.get('repuestos_quitados'):
+            data['repuestos_quitados'] = seleccion_aplicada['repuestos_quitados']
+            data['aviso_repuestos'] = seleccion_aplicada['aviso_repuestos']
+            data['message'] = seleccion_aplicada['aviso_repuestos']
         if cita is not None and not cotizacion.es_cotizacion_adicional:
             data['cita_id'] = cita.id
             data['horario_por_confirmar'] = True
@@ -277,6 +282,8 @@ class CotizacionPublicaCalcularView(views.APIView):
             'es_parcial': res['es_parcial'],
             'servicios_ids': res['servicios_ids'],
             'repuestos_ids': res['repuestos_ids'],
+            'repuestos_quitados': res['repuestos_quitados'],
+            'aviso_repuestos': res['aviso_repuestos'],
         }))
 
 
