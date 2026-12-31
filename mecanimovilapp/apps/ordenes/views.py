@@ -1937,13 +1937,13 @@ def obtener_configuracion_precio(request):
             # Crear configuración por defecto si no existe
             config = ConfiguracionPrecio.objects.create(
                 iva_porcentaje=19.0,
-                tarifa_servicio_porcentaje=3.0,
+                tarifa_servicio_porcentaje=0,
                 activo=True
             )
         
         return Response({
             'iva_porcentaje': float(config.iva_porcentaje),
-            'tarifa_servicio_porcentaje': float(config.tarifa_servicio_porcentaje),
+            'tarifa_servicio_porcentaje': 0.0,  # Tarifa de servicio eliminada; se conserva la clave.
             'activo': config.activo
         })
         
@@ -1957,7 +1957,7 @@ def obtener_configuracion_precio(request):
 @permission_classes([IsAuthenticated])
 def calcular_precio_detallado(request):
     """
-    Calcula el desglose detallado de precios (subtotal, IVA, tarifa de servicio, total)
+    Calcula el desglose detallado de precios (subtotal, IVA, total), sin tarifa de servicio
     """
     subtotal = request.data.get('subtotal')
         
@@ -1974,7 +1974,7 @@ def calcular_precio_detallado(request):
         if not config:
             config = ConfiguracionPrecio.objects.create(
                 iva_porcentaje=19.0,
-                tarifa_servicio_porcentaje=3.0,
+                tarifa_servicio_porcentaje=0,
                 activo=True
             )
         
@@ -1988,12 +1988,13 @@ def calcular_precio_detallado(request):
         def _clp(monto):
             return Decimal(str(monto)).quantize(Decimal('1'), rounding=ROUND_HALF_UP)
 
-        # Calcular tarifa de servicio sobre el subtotal
-        tarifa_servicio = _clp(subtotal_decimal * (config.tarifa_servicio_porcentaje / Decimal('100')))
+        # Tarifa de servicio eliminada (31-12-2026). El IVA se calcula solo sobre el subtotal.
+        tarifa_servicio = Decimal('0')
 
         # Calcular IVA sobre subtotal + tarifa
         base_iva = subtotal_decimal + tarifa_servicio
-        iva = _clp(base_iva * (config.iva_porcentaje / Decimal('100')))
+        # Una configuración recién creada puede tener el IVA como float o int en memoria.
+        iva = _clp(base_iva * (Decimal(str(config.iva_porcentaje)) / Decimal('100')))
 
         # Total final (peso entero)
         subtotal_entero = _clp(subtotal_decimal)
@@ -2005,7 +2006,7 @@ def calcular_precio_detallado(request):
             'iva': float(iva),
             'total': float(total),
             'iva_porcentaje': float(config.iva_porcentaje),
-            'tarifa_porcentaje': float(config.tarifa_servicio_porcentaje)
+            'tarifa_porcentaje': 0.0
         })
         
     except (ValueError, TypeError) as e:

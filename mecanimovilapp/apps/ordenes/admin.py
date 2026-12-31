@@ -219,7 +219,7 @@ class ConfiguracionPrecioAdmin(admin.ModelAdmin):
     Administración para la configuración de precios
     """
     list_display = (
-        'id', 'iva_porcentaje', 'tarifa_servicio_porcentaje', 
+        'id', 'iva_porcentaje',
         'activo_badge', 'fecha_creacion'
     )
     list_filter = ('activo', 'fecha_creacion')
@@ -228,7 +228,7 @@ class ConfiguracionPrecioAdmin(admin.ModelAdmin):
     fieldsets = (
         ('Configuración de Precios', {
             'fields': (
-                'iva_porcentaje', 'tarifa_servicio_porcentaje', 'activo'
+                'iva_porcentaje', 'activo'
             )
         }),
         ('Información del Sistema', {
