@@ -909,7 +909,7 @@ def generar_alertas_proactivas(
             precio_pub = int(round(float(of.precio_publicado_cliente or 0)))
             mano_obra = int(round(float(of.costo_mano_de_obra_sin_iva or 0)))
             repuestos_costo = int(round(float(of.costo_repuestos_sin_iva or 0)))
-            ganancia = int(round(float(of.ganancia_neta_proveedor or 0)))
+            ganancia = int(round(float(of.ganancia_neta_vigente or 0)))
 
             if precio_pub <= 0 or mano_obra <= 0:
                 alerta_id = f'precios:sin_tarifa:{of.id}'
