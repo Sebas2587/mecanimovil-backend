@@ -309,6 +309,21 @@ def send_expo_push_notification(self, user_id, title, body, data=None):
         logger.info('[push] Usuario %s tiene push operativo desactivado', user_id)
         return
 
+    # Diseño v7: preferencias por tipo y horario de silencio (solo afectan el push).
+    from mecanimovilapp.apps.usuarios.services.preferencias_aviso import (
+        contenido_push_privado,
+        push_permitido_por_tipo,
+        segundos_hasta_fin_silencio,
+    )
+    if not push_permitido_por_tipo(user, data):
+        logger.info('[push] Usuario %s desactivó este tipo de aviso', user_id)
+        return
+    espera = segundos_hasta_fin_silencio(user)
+    if espera > 0 and not getattr(self.request, 'retries', 0):
+        logger.info('[push] Usuario %s en horario de silencio; se reintenta en %ss', user_id, espera)
+        raise self.retry(countdown=espera, max_retries=3)
+    title, body = contenido_push_privado(user, title, body)
+
     data = _normalize_expo_push_data(data)
     notif_type = data.get('type', 'generic')
     channel_id = _channel_for_type(notif_type)

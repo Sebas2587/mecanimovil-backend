@@ -106,6 +106,27 @@ def notificar_checklist_pendiente_proveedor(orden, checklist_instance) -> None:
             logger.error('[checklist_pendiente] Error encolando push orden %s user %s: %s', orden.id, uid, exc)
 
 
+def _guardar_aviso_mecanico(miembro, titulo: str, mensaje: str, data: dict) -> None:
+    """Guarda el aviso en el centro de notificaciones del mecánico (diseño v7)."""
+    try:
+        from mecanimovilapp.apps.usuarios.models import Notificacion
+
+        usuario = getattr(miembro, 'usuario', None)
+        if usuario is None:
+            return
+        Notificacion.crear_unica(
+            usuario,
+            tipo='order_update',
+            titulo=titulo,
+            mensaje=mensaje,
+            data=data,
+            ventana_horas=12,
+            dedup_key={k: v for k, v in data.items() if k in ('type', 'orden_id', 'cita_id', 'miembro_id')},
+        )
+    except Exception as exc:  # nunca romper la asignación por un aviso
+        logger.warning('[aviso_mecanico] No se pudo guardar el aviso: %s', exc)
+
+
 def notificar_orden_asignada_mecanico(orden, miembro) -> None:
     """Encola push al mecánico cuando se le asigna una orden."""
     from mecanimovilapp.apps.usuarios.tasks import send_expo_push_notification
@@ -121,6 +142,17 @@ def notificar_orden_asignada_mecanico(orden, miembro) -> None:
         solicitud_id = str(orden.oferta_proveedor.solicitud_id)
 
     try:
+        _guardar_aviso_mecanico(
+            miembro,
+            'Nueva orden asignada',
+            f'Se te asignó un servicio para {vehiculo_label}. Revisa los detalles y el checklist.',
+            {
+                'type': 'orden_asignada_mecanico',
+                'orden_id': str(orden.id),
+                'solicitud_id': solicitud_id,
+                'miembro_id': str(miembro.id),
+            },
+        )
         send_expo_push_notification.delay(
             miembro.usuario_id,
             'Nueva orden asignada',
@@ -167,6 +199,16 @@ def notificar_cita_asignada_mecanico(cita, miembro) -> None:
         vehiculo = f'{det.vehiculo_marca} {det.vehiculo_modelo}'.strip()
 
     try:
+        _guardar_aviso_mecanico(
+            miembro,
+            'Nueva cita asignada',
+            f'Se te asignó: {servicio}' + (f' ({vehiculo})' if vehiculo else ''),
+            {
+                'type': 'cita_asignada_mecanico',
+                'cita_id': str(cita.id),
+                'miembro_id': str(miembro.id),
+            },
+        )
         send_expo_push_notification.delay(
             miembro.usuario_id,
             'Nueva cita asignada',

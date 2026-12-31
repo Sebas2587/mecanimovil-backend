@@ -1729,6 +1729,17 @@ class PreferenciasNotificacion(models.Model):
         default=False,
         help_text='Correos comerciales.',
     )
+    # Diseño v7: preferencias personales por tipo, silencio y privacidad. Solo afectan el push.
+    aviso_enlace_abierto = models.BooleanField(default=False)
+    aviso_aprobacion = models.BooleanField(default=True)
+    aviso_solicitud_hora = models.BooleanField(default=True)
+    aviso_trabajo_extra = models.BooleanField(default=True)
+    aviso_pago = models.BooleanField(default=True)
+    aviso_trabajo_asignado = models.BooleanField(default=True)
+    silencio_activo = models.BooleanField(default=False)
+    silencio_desde = models.TimeField(default=time(20, 0))
+    silencio_hasta = models.TimeField(default=time(8, 0))
+    ocultar_bloqueada = models.BooleanField(default=False)
     actualizado_en = models.DateTimeField(auto_now=True)
 
     class Meta:
