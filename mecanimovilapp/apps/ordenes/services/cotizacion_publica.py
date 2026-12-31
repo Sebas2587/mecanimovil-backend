@@ -22,6 +22,7 @@ from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.normalizar import
     descuento_visible_clp,
     etiqueta_descuento,
 )
+from mecanimovilapp.apps.servicios.calculo_precios_v7 import MODOS_IVA, calcular_total
 from mecanimovilapp.apps.vehiculos.cilindraje_texto import cilindraje_efectivo
 
 from mecanimovilapp.apps.usuarios.legal_constants import (
@@ -577,6 +578,23 @@ def _serializar_cotizacion_publica_live(cotizacion: CotizacionCanal, request=Non
         desc_etiqueta = f'Descuento ${desc_clp:,}'.replace(',', '.')
     tipo_doc = _tipo_documento_publico(cotizacion)
     total_min, total_max = _banda_totales_publica(cotizacion)
+    iva_modo = (getattr(cotizacion, 'iva_modo', None) or 'todo').strip()
+    if iva_modo not in MODOS_IVA:
+        iva_modo = 'todo'
+    if iva_modo == 'solo_mano_obra':
+        try:
+            calc_iva = calcular_total(
+                mano,
+                reps,
+                (cotizacion.descuento_tipo or '').strip() or 'ninguno',
+                cotizacion.descuento_valor or 0,
+                cotizacion.descuento_alcance or 'mano_obra',
+                iva_modo='solo_mano_obra',
+            )
+        except ValueError:
+            calc_iva = calcular_total(mano, reps, 'monto', min(desc_clp, mano + reps), 'total', iva_modo='solo_mano_obra')
+    else:
+        calc_iva = calcular_total(total, 0, 'ninguno', 0, 'total', iva_modo='todo')
     return {
         'id': cotizacion.id,
         'numero_publico': (cotizacion.numero_publico or '').strip() or None,
@@ -626,6 +644,10 @@ def _serializar_cotizacion_publica_live(cotizacion: CotizacionCanal, request=Non
             dias=getattr(cotizacion, 'dias_validez', None),
         ),
         'total_clp': total,
+        'iva_modo': iva_modo,
+        'neto': calc_iva['neto'],
+        'iva': calc_iva['iva'],
+        'repuestos_exentos': calc_iva['repuestos_exentos'],
         'duracion_minutos_estimada': cotizacion.duracion_minutos_estimada,
         'enviada_en': cotizacion.enviada_en.isoformat() if cotizacion.enviada_en else None,
         'aceptada_en': cotizacion.aceptada_en.isoformat() if cotizacion.aceptada_en else None,

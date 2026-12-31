@@ -22,7 +22,7 @@ from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.mano_obra_lineas 
 from mecanimovilapp.apps.ordenes.services.asistente_cotizacion.revision_sugerencias import (
     linea_cuenta_en_total,
 )
-from mecanimovilapp.apps.servicios.calculo_precios_v7 import calcular_total
+from mecanimovilapp.apps.servicios.calculo_precios_v7 import MODOS_IVA, calcular_total
 from mecanimovilapp.apps.servicios.views_lista_precios_v7 import _acceso
 
 MAX_ITEMS = 40
@@ -95,7 +95,19 @@ def _repuestos(cot):
     return salida
 
 
-def _calculo(mano, repuestos, tipo, valor, base):
+def _iva_modo(cot):
+    modo = (getattr(cot, 'iva_modo', None) or 'todo').strip()
+    return modo if modo in MODOS_IVA else 'todo'
+
+
+def _iva_modo_entrada(valor):
+    modo = str(valor or 'todo').strip()
+    if modo not in MODOS_IVA:
+        raise ValueError('Modo de IVA inválido.')
+    return modo
+
+
+def _calculo(mano, repuestos, tipo, valor, base, iva_modo='todo'):
     mano_total = sum(i['subtotal_con_iva'] for i in mano)
     rep_total = sum(i['subtotal_con_iva'] for i in repuestos)
     tipo_calc = tipo if tipo in ('monto', 'porcentaje') else 'ninguno'
@@ -105,6 +117,7 @@ def _calculo(mano, repuestos, tipo, valor, base):
         tipo_calc,
         valor or 0,
         base if base in ('mano_obra', 'total') else 'mano_obra',
+        iva_modo=iva_modo if iva_modo in MODOS_IVA else 'todo',
     )
     return {
         'mano_obra_con_iva': mano_total,
@@ -114,6 +127,8 @@ def _calculo(mano, repuestos, tipo, valor, base):
         'total_con_iva': r['total_con_iva'],
         'neto': r['neto'],
         'iva': r['iva'],
+        'repuestos_exentos': r['repuestos_exentos'],
+        'iva_modo': r['iva_modo'],
     }
 
 
@@ -135,6 +150,7 @@ def _edicion(cot):
     mano = _mano_obra(cot)
     reps = _repuestos(cot)
     d = _descuento(cot)
+    modo = _iva_modo(cot)
     return {
         'id': cot.id,
         'numero': cot.numero_publico or str(cot.id),
@@ -149,8 +165,9 @@ def _edicion(cot):
         'mano_obra': mano,
         'repuestos': reps,
         'descuento': d,
+        'iva_modo': modo,
         'comentario': _comentario(cot),
-        'calculo': _calculo(mano, reps, d['tipo'], d['valor'], d['base']),
+        'calculo': _calculo(mano, reps, d['tipo'], d['valor'], d['base'], modo),
         'total_guardado': int(cot.total_clp or 0),
     }
 
@@ -221,11 +238,12 @@ def edicion_cotizacion_v7(request, pk):
         mano = _items_entrada(data.get('mano_obra'), 'mano_obra') if 'mano_obra' in data else None
         reps = _items_entrada(data.get('repuestos'), 'repuesto') if 'repuestos' in data else None
         d = _descuento_entrada(data.get('descuento')) if 'descuento' in data else _descuento(cot)
+        modo = _iva_modo_entrada(data.get('iva_modo')) if 'iva_modo' in data else _iva_modo(cot)
         mano_final = mano if mano is not None else _mano_obra(cot)
         reps_final = reps if reps is not None else _repuestos(cot)
         if not mano_final and not reps_final:
             raise ValueError('La cotización debe tener al menos un ítem.')
-        calc = _calculo(mano_final, reps_final, d['tipo'], d['valor'], d['base'])
+        calc = _calculo(mano_final, reps_final, d['tipo'], d['valor'], d['base'], modo)
     except ValueError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -267,6 +285,7 @@ def edicion_cotizacion_v7(request, pk):
         cot.descuento_alcance = d['base']
         cot.descuento_valor = Decimal(d['valor'])
         cot.descuento_clp = calc['descuento_con_iva']
+        cot.iva_modo = modo
         cot.total_clp = calc['total_con_iva']
         cot.save()
     return Response(_edicion(cot))
@@ -284,7 +303,8 @@ def calcular_edicion_v7(request, pk):
         mano = _items_entrada(data.get('mano_obra'), 'mano_obra') if 'mano_obra' in data else _mano_obra(cot)
         reps = _items_entrada(data.get('repuestos'), 'repuesto') if 'repuestos' in data else _repuestos(cot)
         d = _descuento_entrada(data.get('descuento')) if 'descuento' in data else _descuento(cot)
-        calc = _calculo(mano, reps, d['tipo'], d['valor'], d['base'])
+        modo = _iva_modo_entrada(data.get('iva_modo')) if 'iva_modo' in data else _iva_modo(cot)
+        calc = _calculo(mano, reps, d['tipo'], d['valor'], d['base'], modo)
     except ValueError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
     return Response(calc)

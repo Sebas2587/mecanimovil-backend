@@ -745,9 +745,22 @@ def _totals_row_height(
 def _draw_bottom(pdf: DocumentoPDF, data: dict) -> None:
     cw = _content_w()
     x0 = MARGIN
+    from mecanimovilapp.apps.servicios.calculo_precios_v7 import calcular_total
     total = int(data.get('total_clp') or 0)
-    neto = int(round(total / 1.19)) if total else 0
-    iva = total - neto
+    iva_modo = str(data.get('iva_modo') or 'todo')
+    if 'neto' in data and 'iva' in data:
+        neto = int(data.get('neto') or 0)
+        iva = int(data.get('iva') or 0)
+        repuestos_exentos = int(data.get('repuestos_exentos') or 0)
+    else:
+        calc_pdf = calcular_total(
+            int(data.get('mano_obra_clp') or 0) if iva_modo == 'solo_mano_obra' else total,
+            int(data.get('costo_repuestos_clp') or 0) if iva_modo == 'solo_mano_obra' else 0,
+            iva_modo=iva_modo if iva_modo in ('todo', 'solo_mano_obra') else 'todo',
+        )
+        neto = calc_pdf['neto']
+        iva = calc_pdf['iva']
+        repuestos_exentos = calc_pdf['repuestos_exentos']
     vigente = _fecha_larga(data.get('fecha_expiracion_publica'))
     politicas = (data.get('politicas_cotizacion') or '').strip()
     if not politicas:
@@ -758,9 +771,14 @@ def _draw_bottom(pdf: DocumentoPDF, data: dict) -> None:
         note_parts.append(f'Esta cotización es válida hasta el {vigente}.')
     if politicas:
         note_parts.append(politicas)
-    note_parts.append(
-        'Los precios de línea ya incluyen IVA. El desglose neto/IVA es informativo.'
-    )
+    if iva_modo == 'solo_mano_obra':
+        note_parts.append(
+            'El IVA 19% aplica solo sobre la mano de obra. Los repuestos se cobran al precio final sin desglose de IVA.'
+        )
+    else:
+        note_parts.append(
+            'Los precios de línea ya incluyen IVA. El desglose neto/IVA es informativo.'
+        )
     if data.get('es_trabajo_adicional') or data.get('pago_directo_taller'):
         note_parts.append(
             'El pago de mano de obra y repuestos se coordina directo con el taller. '
@@ -799,8 +817,14 @@ def _draw_bottom(pdf: DocumentoPDF, data: dict) -> None:
     tmin = int(data.get('total_min_clp') or 0)
     tmax = int(data.get('total_max_clp') or 0)
     if not (es_est and tmin > 0 and tmax > 0 and tmin != tmax):
-        lines.append(('Neto', _clp(neto), False))
-        lines.append(('IVA 19%', _clp(iva), False))
+        if iva_modo == 'solo_mano_obra':
+            lines.append(('Neto mano de obra', _clp(neto), False))
+            lines.append(('IVA 19% sobre mano de obra', _clp(iva), False))
+            if repuestos_exentos > 0:
+                lines.append(('Repuestos (sin IVA)', _clp(repuestos_exentos), False))
+        else:
+            lines.append(('Neto', _clp(neto), False))
+            lines.append(('IVA 19%', _clp(iva), False))
     tx = x0 + (note_w + gap if note else 0)
     tw = totals_w if note else cw
     label_w = tw - 2 * PAD - 28
