@@ -30,30 +30,67 @@ def exportar_mis_datos(request):
     return Response(payload)
 
 
+def _serializar_preferencias(prefs, rol):
+    from mecanimovilapp.apps.usuarios.services.preferencias_aviso import CAMPOS_BOOL
+
+    datos = {campo: bool(getattr(prefs, campo)) for campo in CAMPOS_BOOL}
+    datos.update({
+        'push_marketing': prefs.push_marketing,
+        'email_marketing': prefs.email_marketing,
+        'silencio_desde': prefs.silencio_desde.strftime('%H:%M') if prefs.silencio_desde else '20:00',
+        'silencio_hasta': prefs.silencio_hasta.strftime('%H:%M') if prefs.silencio_hasta else '08:00',
+        'rol': rol,
+        'actualizado_en': prefs.actualizado_en.isoformat() if prefs.actualizado_en else None,
+    })
+    return datos
+
+
+def _leer_hora(valor):
+    import datetime as dt
+
+    if not isinstance(valor, str):
+        return None
+    try:
+        return dt.datetime.strptime(valor.strip(), '%H:%M').time()
+    except ValueError:
+        return None
+
+
 @api_view(['GET', 'PATCH'])
 @permission_classes([permissions.IsAuthenticated])
 def preferencias_notificacion(request):
+    """Preferencias personales de avisos. Cada persona solo lee y cambia las suyas."""
+    from mecanimovilapp.apps.usuarios.services.preferencias_aviso import (
+        CAMPOS_BOOL,
+        CAMPOS_HORA,
+        rol_en_taller,
+    )
+
     prefs, _ = PreferenciasNotificacion.objects.get_or_create(usuario=request.user)
+    rol = rol_en_taller(request.user)
     if request.method == 'GET':
-        return Response({
-            'push_operativo': prefs.push_operativo,
-            'push_marketing': prefs.push_marketing,
-            'email_marketing': prefs.email_marketing,
-            'actualizado_en': prefs.actualizado_en.isoformat() if prefs.actualizado_en else None,
-        })
+        return Response(_serializar_preferencias(prefs, rol))
 
     update_fields = ['actualizado_en']
-    for field in ('push_operativo', 'push_marketing', 'email_marketing'):
+    for field in CAMPOS_BOOL + ('push_marketing', 'email_marketing'):
         if field in request.data:
-            setattr(prefs, field, bool(request.data[field]))
+            valor = request.data[field]
+            if isinstance(valor, str):
+                valor = valor.strip().lower() in ('1', 'true', 'si', 'sí')
+            setattr(prefs, field, bool(valor))
+            update_fields.append(field)
+    for field in CAMPOS_HORA:
+        if field in request.data:
+            hora = _leer_hora(request.data[field])
+            if hora is None:
+                return Response(
+                    {'error': 'Usa una hora con formato HH:MM.', 'campo': field},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            setattr(prefs, field, hora)
             update_fields.append(field)
     prefs.save(update_fields=update_fields)
-    return Response({
-        'push_operativo': prefs.push_operativo,
-        'push_marketing': prefs.push_marketing,
-        'email_marketing': prefs.email_marketing,
-        'actualizado_en': prefs.actualizado_en.isoformat(),
-    })
+    return Response(_serializar_preferencias(prefs, rol))
 
 
 @api_view(['GET'])

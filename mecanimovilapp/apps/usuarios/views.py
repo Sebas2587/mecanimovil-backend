@@ -7362,10 +7362,15 @@ class NotificacionViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         """Obtener solo las notificaciones activas (no eliminadas) del usuario autenticado"""
-        return Notificacion.objects.filter(
+        qs = Notificacion.objects.filter(
             usuario=self.request.user,
             eliminada=False,
         ).select_related('usuario')
+        # Diseño v7: el mecánico del equipo solo ve avisos de sus trabajos y extras.
+        from mecanimovilapp.apps.usuarios.services.preferencias_aviso import TIPOS_MECANICO, rol_en_taller
+        if rol_en_taller(self.request.user) == 'mecanico':
+            qs = qs.filter(data__type__in=list(TIPOS_MECANICO))
+        return qs
 
     def destroy(self, request, *args, **kwargs):
         """

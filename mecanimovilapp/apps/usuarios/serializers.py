@@ -2049,6 +2049,22 @@ class NotificacionSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ['id', 'fecha_creacion', 'fecha_leida']
 
+    def to_representation(self, instance):
+        datos = super().to_representation(instance)
+        request = self.context.get('request')
+        if request is not None and getattr(request, 'user', None) is not None:
+            from mecanimovilapp.apps.usuarios.services.preferencias_aviso import ocultar_montos, rol_en_taller
+            if rol_en_taller(request.user) == 'mecanico':
+                # El mecánico no ve montos en sus avisos.
+                datos['titulo'] = ocultar_montos(datos.get('titulo') or '')
+                datos['mensaje'] = ocultar_montos(datos.get('mensaje') or '')
+                if isinstance(datos.get('data'), dict):
+                    datos['data'] = {
+                        k: v for k, v in datos['data'].items()
+                        if not any(p in k.lower() for p in ('monto', 'total', 'precio', 'costo'))
+                    }
+        return datos
+
 
 class ProviderReviewsSummarySerializer(serializers.Serializer):
     """
