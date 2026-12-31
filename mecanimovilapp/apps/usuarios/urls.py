@@ -1,3 +1,4 @@
+from .views_registro_taller_v7 import solicitar_codigo_registro, verificar_codigo_registro, registro_taller, completar_registro_taller
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from . import views
@@ -28,6 +29,10 @@ urlpatterns = [
     path('google-login/', views.google_login, name='google_login'),
     path('google-login-proveedor/', views.google_login_proveedor, name='google_login_proveedor'),
     path('login-proveedor/', views.login_proveedor, name='login_proveedor'),
+    path('registro-taller-v7/solicitar-codigo/', solicitar_codigo_registro, name='registro-taller-v7-solicitar'),
+    path('registro-taller-v7/verificar-codigo/', verificar_codigo_registro, name='registro-taller-v7-verificar'),
+    path('registro-taller-v7/', registro_taller, name='registro-taller-v7'),
+    path('registro-taller-v7/completar/', completar_registro_taller, name='registro-taller-v7-completar'),
     path('login-codigo/solicitar/', views_acceso_equipo.solicitar_codigo_proveedor, name='solicitar-codigo-proveedor'),
     path('login-codigo/verificar/', views_acceso_equipo.verificar_codigo_proveedor, name='verificar-codigo-proveedor'),
     path('invitaciones/validar/', views_acceso_equipo.validar_invitacion_equipo, name='validar-invitacion-equipo'),
