@@ -1183,11 +1183,11 @@ class ProveedorOfertaServicioViewSet(viewsets.ModelViewSet):
         ofertas_con_repuestos = queryset.filter(tipo_servicio='con_repuestos').count()
         ofertas_sin_repuestos = queryset.filter(tipo_servicio='sin_repuestos').count()
         
-        # Calcular ganancias estimadas
+        # Calcular ganancias estimadas del catálogo vigente, sin comisión
         ganancia_total = sum([
-            float(oferta.ganancia_neta_proveedor) 
-            for oferta in queryset 
-            if oferta.ganancia_neta_proveedor
+            float(oferta.ganancia_neta_vigente)
+            for oferta in queryset
+            if oferta.ganancia_neta_vigente
         ])
         
         return Response({
