@@ -74,28 +74,68 @@ class OfertaSinComisionTests(SinComisionBase):
         for campo, valor in HIST.items():
             self.assertEqual(getattr(oferta, campo), valor)
 
-    def test_oferta_antigua_reguardada_conserva_comision_historica(self):
+    def test_oferta_antigua_reguardada_queda_sin_comision(self):
         oferta = self.volver_antigua(self.crear_oferta())
         oferta.disponible = False
         oferta.save()
         oferta.refresh_from_db()
-        for campo, valor in HIST.items():
-            self.assertEqual(getattr(oferta, campo), valor)
+        self._sin_comision(oferta, Decimal('30000'))
 
-        # Editar el precio y guardar con update_fields tampoco la recalcula.
+        # Editar el precio.
+        self.volver_antigua(oferta)
         oferta.costo_mano_de_obra_sin_iva = Decimal('40000')
-        oferta.save(update_fields=['costo_mano_de_obra_sin_iva', 'disponible'])
+        oferta.save()
         oferta.refresh_from_db()
-        for campo, valor in HIST.items():
-            self.assertEqual(getattr(oferta, campo), valor)
+        self._sin_comision(oferta, Decimal('45000'))
+        self.assertEqual(oferta.precio_publicado_cliente, Decimal('53550'))
 
-        # Instancia diferida (only) tampoco pierde los valores históricos.
+    def test_oferta_antigua_guardado_parcial_queda_sin_comision(self):
+        oferta = self.volver_antigua(self.crear_oferta())
+        oferta.save(update_fields=['disponible'])
+        oferta.refresh_from_db()
+        self._sin_comision(oferta, Decimal('30000'))
+
+        self.volver_antigua(oferta)
         diferida = OfertaServicio.objects.only('id', 'disponible').get(pk=oferta.pk)
         diferida.disponible = True
         diferida.save()
         oferta.refresh_from_db()
-        for campo, valor in HIST.items():
-            self.assertEqual(getattr(oferta, campo), valor)
+        self._sin_comision(oferta, Decimal('30000'))
+
+    def _sin_comision(self, oferta, ganancia):
+        self.assertEqual(oferta.comision_mecanmovil, Decimal('0'))
+        self.assertEqual(oferta.iva_sobre_comision, Decimal('0'))
+        self.assertEqual(oferta.ganancia_neta_proveedor, ganancia)
+
+    def test_serializador_proveedor_oferta_antigua_no_guardada(self):
+        from mecanimovilapp.apps.servicios.serializers import OfertaServicioProveedorSerializer
+
+        oferta = self.volver_antigua(self.crear_oferta())
+        antes = OfertaServicio.objects.values().get(pk=oferta.pk)
+        data = OfertaServicioProveedorSerializer(oferta).data
+        self.assertEqual(Decimal(data['comision_mecanmovil']), Decimal('0'))
+        self.assertEqual(Decimal(data['iva_sobre_comision']), Decimal('0'))
+        self.assertEqual(Decimal(data['ganancia_neta_proveedor']), Decimal('30000'))
+        self.assertEqual(Decimal(data['ganancia_neta_proveedor']), Decimal('30000'))
+        desglose = data['desglose_precios']
+        self.assertEqual(desglose['comision_mecanmovil_20_porciento'], 0)
+        self.assertEqual(desglose['iva_sobre_comision'], 0)
+        self.assertEqual(desglose['ganancia_neta_proveedor'], 30000)
+        self.assertEqual(desglose['monto_transferido'], 35700)
+        self.assertEqual(desglose['iva_19_porciento'], 5700)
+        # Leer no modifica la base.
+        self.assertEqual(OfertaServicio.objects.values().get(pk=oferta.pk), antes)
+
+    def test_estadisticas_usan_ganancia_vigente_de_oferta_antigua(self):
+        from rest_framework.test import force_authenticate
+        from mecanimovilapp.apps.servicios.views import ProveedorOfertaServicioViewSet
+
+        self.volver_antigua(self.crear_oferta())
+        request = APIRequestFactory().get('/resumen')
+        force_authenticate(request, user=self.user)
+        response = ProveedorOfertaServicioViewSet.as_view({'get': 'resumen_estadisticas'})(request)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['ganancia_potencial_total'], 30000)
 
     def test_serializador_cliente_no_expone_comision(self):
         oferta = self.volver_antigua(self.crear_oferta())
@@ -183,6 +223,14 @@ class LiquidacionSinComisionTests(SinComisionBase):
         self.assertEqual(antigua.comision_plataforma, Decimal('8330'))
         self.assertEqual(antigua.monto_neto_proveedor, Decimal('27370'))
         self.assertEqual(antigua.monto_cobrado_cliente, Decimal('35700'))
+        antigua.estado = 'pagada'
+        antigua.save()
+        antigua.refresh_from_db()
+        from mecanimovilapp.apps.pagos.serializers import LiquidacionProveedorSerializer
+        data = LiquidacionProveedorSerializer(antigua).data
+        self.assertEqual(Decimal(str(data['comision_plataforma'])), Decimal('8330'))
+        self.assertEqual(Decimal(str(data['monto_neto_proveedor'])), Decimal('27370'))
+        self.assertEqual(Decimal(str(data['monto_cobrado_cliente'])), Decimal('35700'))
 
     def test_reguardar_oferta_antigua_no_cambia_cobros_ni_liquidaciones(self):
         oferta = self.volver_antigua(self.crear_oferta())
