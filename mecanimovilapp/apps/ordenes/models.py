@@ -393,7 +393,7 @@ class ConfiguracionPrecio(models.Model):
     tarifa_servicio_porcentaje = models.DecimalField(
         max_digits=5,
         decimal_places=2,
-        default=3.0,
+        default=0,
         validators=[MinValueValidator(0), MaxValueValidator(100)],
         help_text=_('Porcentaje de tarifa de servicio a aplicar')
     )
@@ -409,10 +409,15 @@ class ConfiguracionPrecio(models.Model):
         ordering = ['-fecha_creacion']
     
     def __str__(self):
-        return f"IVA: {self.iva_porcentaje}% - Tarifa: {self.tarifa_servicio_porcentaje}%"
+        return f"IVA: {self.iva_porcentaje}%"
     
     def save(self, *args, **kwargs):
         """Si se marca como activo, desactivar las demás configuraciones"""
+        # La tarifa de servicio fue eliminada; la configuración es el precio vigente.
+        self.tarifa_servicio_porcentaje = 0
+        update_fields = kwargs.get('update_fields')
+        if update_fields:
+            kwargs['update_fields'] = set(update_fields) | {'tarifa_servicio_porcentaje'}
         if self.activo:
             ConfiguracionPrecio.objects.filter(activo=True).update(activo=False)
         super().save(*args, **kwargs)
