@@ -46,6 +46,24 @@ class PreferenciasYCentroV7Tests(APITestCase):
         self.assertEqual(_cliente(self.mec_user).get(PREFS).data['rol'], 'mecanico')
         self.assertEqual(_cliente(self.sup_user).get(PREFS).data['rol'], 'supervisor')
 
+    def test_pantalla_bloqueada_muestra_detalle_por_defecto(self):
+        # Diseño v7, lámina 06: por defecto el push lleva el detalle; solo «Ocultar en
+        # pantalla bloqueada» lo vuelve genérico. El sistema decide si lo muestra.
+        r = _cliente(self.owner).get(PREFS)
+        self.assertFalse(r.data['ocultar_bloqueada'])
+        self.assertFalse(r.data['silencio_activo'])
+        detalle = ('Camila aprobó una parte', 'Toyota Yaris · JKRT 42. Aprobó el cambio de aceite por $62.000.')
+        self.assertEqual(pa.contenido_push_privado(self.owner, *detalle), detalle)
+        _cliente(self.owner).patch(PREFS, {'ocultar_bloqueada': True}, format='json')
+        self.owner.refresh_from_db()
+        titulo, cuerpo = pa.contenido_push_privado(self.owner, *detalle)
+        self.assertNotEqual((titulo, cuerpo), detalle)
+        self.assertNotIn('JKRT', cuerpo)
+        self.assertNotIn('Camila', titulo + cuerpo)
+        _cliente(self.owner).patch(PREFS, {'ocultar_bloqueada': False}, format='json')
+        self.owner.refresh_from_db()
+        self.assertEqual(pa.contenido_push_privado(self.owner, *detalle), detalle)
+
     def test_anonimo_no_accede(self):
         self.assertIn(APIClient().get(PREFS).status_code, (401, 403))
         self.assertIn(APIClient().get(NOTIFS).status_code, (401, 403))
