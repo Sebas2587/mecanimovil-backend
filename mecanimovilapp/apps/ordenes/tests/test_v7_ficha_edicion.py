@@ -144,3 +144,73 @@ class FichaEdicionV7Tests(APITestCase):
         f = self.cliente(self.dueno).get('/api/ordenes/ficha-vehiculo-v7/?patente=JKRT42')
         self.assertEqual(f.data['kilometraje'], 73020)
         self.assertTrue(f.data['kilometraje_editable'])
+
+    def test_iva_solo_mano_de_obra_calculo_y_guardado(self):
+        from mecanimovilapp.apps.servicios.calculo_precios_v7 import calcular_total
+        from mecanimovilapp.apps.ordenes.services.cotizacion_publica import serializar_cotizacion_publica
+        from mecanimovilapp.apps.ordenes.services.cotizacion_pdf import generar_pdf_desde_payload
+
+        # Por defecto preserva 'todo'
+        r_def = self.cliente(self.dueno).get(self.url())
+        self.assertEqual(r_def.data['iva_modo'], 'todo')
+        self.assertEqual(r_def.data['calculo']['repuestos_exentos'], 0)
+
+        # Exacto y redondeo en solo_mano_obra
+        r1 = calcular_total(55000, 80900, 'ninguno', 0, 'total', iva_modo='solo_mano_obra')
+        self.assertEqual(r1['total_con_iva'], 135900)
+        self.assertEqual(r1['neto'], 46218)
+        self.assertEqual(r1['iva'], 8782)
+        self.assertEqual(r1['repuestos_exentos'], 80900)
+        self.assertEqual(r1['neto'] + r1['iva'] + r1['repuestos_exentos'], r1['total_con_iva'])
+
+        # Descuento sobre mano de obra: solo baja la base afecta a IVA
+        r2 = calcular_total(55000, 80900, 'monto', 10000, 'mano_obra', iva_modo='solo_mano_obra')
+        self.assertEqual(r2['total_con_iva'], 125900)
+        self.assertEqual(r2['neto'], 37815)
+        self.assertEqual(r2['iva'], 7185)
+        self.assertEqual(r2['repuestos_exentos'], 80900)
+        self.assertEqual(r2['neto'] + r2['iva'] + r2['repuestos_exentos'], r2['total_con_iva'])
+
+        # Descuento porcentual sobre el total: se reparte proporcionalmente y cuadra al peso
+        r3 = calcular_total(55000, 80900, 'porcentaje', 10, 'total', iva_modo='solo_mano_obra')
+        self.assertEqual(r3['descuento_con_iva'], 13590)
+        self.assertEqual(r3['total_con_iva'], 122310)
+        self.assertEqual(r3['repuestos_exentos'], 72810)
+        self.assertEqual(r3['neto'], 41597)
+        self.assertEqual(r3['iva'], 7903)
+        self.assertEqual(r3['neto'] + r3['iva'] + r3['repuestos_exentos'], r3['total_con_iva'])
+
+        # Redondeos varios: invariante neto + iva + repuestos_exentos == total
+        for mo, rep, pct in [(11990, 7777, 15), (33333, 19999, 7), (0, 50000, 0), (19000, 0, 100)]:
+            rc = calcular_total(mo, rep, 'porcentaje' if pct else 'ninguno', pct, 'total', iva_modo='solo_mano_obra')
+            self.assertEqual(rc['neto'] + rc['iva'] + rc['repuestos_exentos'], rc['total_con_iva'])
+
+        # Endpoint en vivo + guardado + rechazo de modo inválido
+        c = self.cliente(self.dueno)
+        self.assertEqual(c.post(self.url('calcular/'), {'iva_modo': 'otro'}, format='json').status_code, 400)
+        cuerpo = {
+            'mano_obra': [{'id': 'mo-1', 'nombre': 'Cambio de aceite', 'cantidad': 1, 'precio_unitario_con_iva': 55000}],
+            'repuestos': [{'id': 'r1', 'nombre': 'Aceite', 'cantidad': 1, 'precio_unitario_con_iva': 80900}],
+            'descuento': {'tipo': 'ninguno', 'valor': 0, 'base': 'mano_obra'},
+            'iva_modo': 'solo_mano_obra',
+        }
+        vivo = c.post(self.url('calcular/'), cuerpo, format='json')
+        self.assertEqual(vivo.status_code, 200, vivo.data)
+        self.assertEqual(vivo.data['iva_modo'], 'solo_mano_obra')
+        self.assertEqual(vivo.data['neto'] + vivo.data['iva'] + vivo.data['repuestos_exentos'], 135900)
+
+        guardado = c.patch(self.url(), cuerpo, format='json')
+        self.assertEqual(guardado.status_code, 200, guardado.data)
+        self.assertEqual(guardado.data['iva_modo'], 'solo_mano_obra')
+        self.assertEqual(guardado.data['calculo'], vivo.data)
+        self.cot.refresh_from_db()
+        self.assertEqual(self.cot.iva_modo, 'solo_mano_obra')
+
+        # Payload público y PDF reflejan el modo sin errores
+        pub = serializar_cotizacion_publica(self.cot)
+        self.assertEqual(pub['iva_modo'], 'solo_mano_obra')
+        self.assertEqual(pub['neto'], 46218)
+        self.assertEqual(pub['iva'], 8782)
+        self.assertEqual(pub['repuestos_exentos'], 80900)
+        pdf_bytes = generar_pdf_desde_payload(pub)
+        self.assertTrue(pdf_bytes.startswith(b'%PDF'))

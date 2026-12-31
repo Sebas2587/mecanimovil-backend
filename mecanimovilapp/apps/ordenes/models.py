@@ -2465,6 +2465,16 @@ class CotizacionCanal(models.Model):
         default=0,
         help_text='Monto de descuento aplicado (IVA incl.). Read-only, se recalcula.',
     )
+    IVA_MODO_CHOICES = [
+        ('todo', 'Todo el servicio'),
+        ('solo_mano_obra', 'Solo mano de obra'),
+    ]
+    iva_modo = models.CharField(
+        max_length=20,
+        choices=IVA_MODO_CHOICES,
+        default='todo',
+        help_text='Modo de aplicación del IVA 19%: todo el servicio o solo mano de obra (repuestos sin desglose de IVA).',
+    )
     total_clp = models.DecimalField(max_digits=12, decimal_places=0, default=0)
     duracion_minutos_estimada = models.PositiveIntegerField(null=True, blank=True)
     advertencias = models.JSONField(default=list, blank=True)
