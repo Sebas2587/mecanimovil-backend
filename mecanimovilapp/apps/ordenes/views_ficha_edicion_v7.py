@@ -343,6 +343,7 @@ def ficha_vehiculo_v7(request):
         'combustible': combustible,
         'vin': ((veh.vin if veh is not None else '') or con_modelo.vehiculo_vin or ''),
         'kilometraje': veh.kilometraje if veh is not None else None,
+        'kilometraje_editable': veh is not None,
         'cliente': cliente,
         'historial': [_resumen_cotizacion(c) for c in cots],
     })
@@ -358,3 +359,37 @@ def detalle_historial_v7(request, pk):
     data['fecha'] = cot.creado_en.isoformat() if cot.creado_en else None
     data['titulo'] = cot.servicio_nombre or 'Cotización'
     return Response(data)
+
+
+@api_view(['PATCH'])
+@permission_classes([permissions.IsAuthenticated])
+def kilometraje_ficha_v7(request):
+    """Actualiza Vehiculo.kilometraje (campo existente, sin migración)."""
+    from mecanimovilapp.apps.vehiculos.models import Vehiculo
+
+    taller, error = _acceso(request)
+    if error:
+        return error
+    patente = _patente(request.query_params.get('patente') or (request.data or {}).get('patente'))
+    if not patente:
+        return Response({'detail': 'Falta la patente.'}, status=status.HTTP_400_BAD_REQUEST)
+    tiene = any(
+        _patente(c.vehiculo_patente) == patente
+        for c in CotizacionCanal.objects.filter(taller=taller).exclude(vehiculo_patente='').only('vehiculo_patente')
+    )
+    if not tiene:
+        return Response({'detail': 'Este vehículo no tiene cotizaciones en tu taller.'}, status=status.HTTP_404_NOT_FOUND)
+    try:
+        km = _entero_obligatorio((request.data or {}).get('kilometraje'), 'el kilometraje', minimo=1)
+    except ValueError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    veh = Vehiculo.objects.filter(patente__iexact=patente).first()
+    if veh is None:
+        veh = next((v for v in Vehiculo.objects.all() if _patente(v.patente) == patente), None)
+    if veh is None:
+        return Response({'detail': 'Este vehículo no está registrado; no se puede guardar el kilometraje.'}, status=status.HTTP_409_CONFLICT)
+    if km > 2000000:
+        return Response({'detail': 'Revisa el kilometraje.'}, status=status.HTTP_400_BAD_REQUEST)
+    veh.kilometraje = km
+    veh.save(update_fields=['kilometraje'])
+    return Response({'kilometraje': veh.kilometraje})

@@ -121,3 +121,26 @@ class FichaEdicionV7Tests(APITestCase):
         d = self.cliente(self.dueno).get(f'/api/ordenes/ficha-vehiculo-v7/cotizacion/{self.cot.id}/')
         self.assertEqual(d.status_code, 200)
         self.assertEqual(d.data['calculo']['total_con_iva'], 67000)
+
+    def test_kilometraje(self):
+        url = '/api/ordenes/ficha-vehiculo-v7/kilometraje/?patente=JKRT42'
+        self.assertEqual(self.cliente(self.mec).patch(url, {'kilometraje': 73020}, format='json').status_code, 403)
+        self.assertEqual(self.cliente(self.dueno).patch(url, {'kilometraje': ''}, format='json').status_code, 400)
+        self.assertEqual(self.cliente(self.dueno).patch(url, {'kilometraje': '73.5'}, format='json').status_code, 400)
+        # Sin registro en Vehiculo no se puede guardar (409), y la ficha lo indica.
+        self.assertFalse(self.cliente(self.dueno).get('/api/ordenes/ficha-vehiculo-v7/?patente=JKRT42').data['kilometraje_editable'])
+        self.assertEqual(self.cliente(self.dueno).patch(url, {'kilometraje': 73020}, format='json').status_code, 409)
+        self.assertEqual(self.cliente(self.dueno).patch('/api/ordenes/ficha-vehiculo-v7/kilometraje/?patente=ZZZZ99', {'kilometraje': 10}, format='json').status_code, 404)
+
+    def test_kilometraje_se_guarda_en_vehiculo(self):
+        from mecanimovilapp.apps.vehiculos.models import Cliente, MarcaVehiculo, Modelo, Vehiculo
+        marca = MarcaVehiculo.objects.create(nombre='Toyota FE')
+        modelo = Modelo.objects.create(marca=marca, nombre='Yaris FE')
+        veh = Vehiculo.objects.create(marca=marca, modelo=modelo, patente='JKRT42', kilometraje=60000, cliente=Cliente.objects.create(usuario=self.dueno))
+        r = self.cliente(self.dueno).patch('/api/ordenes/ficha-vehiculo-v7/kilometraje/?patente=JKRT42', {'kilometraje': 73020}, format='json')
+        self.assertEqual(r.status_code, 200, r.data)
+        veh.refresh_from_db()
+        self.assertEqual(veh.kilometraje, 73020)
+        f = self.cliente(self.dueno).get('/api/ordenes/ficha-vehiculo-v7/?patente=JKRT42')
+        self.assertEqual(f.data['kilometraje'], 73020)
+        self.assertTrue(f.data['kilometraje_editable'])

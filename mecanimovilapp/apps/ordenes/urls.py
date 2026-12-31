@@ -93,6 +93,7 @@ router.register(
 
 urlpatterns = [
     path('ficha-vehiculo-v7/', views_ficha_edicion_v7.ficha_vehiculo_v7, name='ficha-vehiculo-v7'),
+    path('ficha-vehiculo-v7/kilometraje/', views_ficha_edicion_v7.kilometraje_ficha_v7, name='ficha-vehiculo-v7-kilometraje'),
     path('ficha-vehiculo-v7/cotizacion/<int:pk>/', views_ficha_edicion_v7.detalle_historial_v7, name='ficha-vehiculo-v7-detalle'),
     path('cotizaciones-canal/<int:pk>/edicion-v7/', views_ficha_edicion_v7.edicion_cotizacion_v7, name='edicion-cotizacion-v7'),
     path('cotizaciones-canal/<int:pk>/edicion-v7/calcular/', views_ficha_edicion_v7.calcular_edicion_v7, name='edicion-cotizacion-v7-calcular'),
