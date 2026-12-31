@@ -1233,16 +1233,16 @@ class ProveedorOfertaServicioViewSet(viewsets.ModelViewSet):
         
         # Constantes
         IVA_RATE = Decimal('0.19')
-        COMISION_RATE = Decimal('0.20')
         
         # Cálculos
         costo_total_sin_iva = Decimal(str(costo_mano_obra)) + Decimal(str(costo_repuestos))
         iva = costo_total_sin_iva * IVA_RATE
         precio_final_cliente = _clp(costo_total_sin_iva + iva)
-        comision = _clp(costo_total_sin_iva * COMISION_RATE)
-        iva_comision = _clp(comision * IVA_RATE)
-        ganancia_neta = _clp(costo_total_sin_iva - (costo_total_sin_iva * COMISION_RATE))
-        monto_transferido = _clp(precio_final_cliente - (comision + iva_comision))
+        # Sin comisión de plataforma: el proveedor recibe el precio final completo.
+        comision = Decimal('0')
+        iva_comision = Decimal('0')
+        ganancia_neta = _clp(costo_total_sin_iva)
+        monto_transferido = precio_final_cliente
         
         return Response({
             'costo_total_sin_iva': float(costo_total_sin_iva),

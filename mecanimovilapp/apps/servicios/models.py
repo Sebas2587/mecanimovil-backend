@@ -440,7 +440,6 @@ class OfertaServicio(models.Model):
 
         # Constantes de cálculo
         IVA_RATE = Decimal('0.19')  # 19%
-        COMISION_RATE = Decimal('0.20')  # 20%
         
         # Costo total sin IVA
         costo_total_sin_iva = self.costo_mano_de_obra_sin_iva + self.costo_repuestos_sin_iva
@@ -451,14 +450,14 @@ class OfertaServicio(models.Model):
         # Precio final cliente (con IVA) — peso entero
         self.precio_publicado_cliente = _clp(costo_total_sin_iva + iva)
         
-        # Comisión MecaniMóvil (sobre costo sin IVA)
-        self.comision_mecanmovil = _clp(costo_total_sin_iva * COMISION_RATE)
-        
-        # IVA sobre la comisión
-        self.iva_sobre_comision = _clp(self.comision_mecanmovil * IVA_RATE)
-        
-        # Ganancia neta del proveedor
-        self.ganancia_neta_proveedor = _clp(costo_total_sin_iva - (costo_total_sin_iva * COMISION_RATE))
+        # Sin comisión de plataforma (eliminada el 31-12-2026; cobro por suscripción).
+        # Solo las ofertas nuevas quedan en 0: una oferta antigua que se vuelve a
+        # guardar conserva la comisión histórica con que se creó (ver save()).
+        if self._state.adding:
+            self.comision_mecanmovil = Decimal('0')
+            self.iva_sobre_comision = Decimal('0')
+            # Sin comisión, la ganancia neta es todo el costo sin IVA.
+            self.ganancia_neta_proveedor = _clp(costo_total_sin_iva)
         
         # Actualizar precios legacy para compatibilidad (peso entero)
         if self.tipo_servicio == 'con_repuestos':
@@ -468,9 +467,25 @@ class OfertaServicio(models.Model):
             self.precio_sin_repuestos = self.precio_publicado_cliente
             self.precio_con_repuestos = self.precio_publicado_cliente
 
+    CAMPOS_COMISION_HISTORICA = (
+        'comision_mecanmovil', 'iva_sobre_comision', 'ganancia_neta_proveedor',
+    )
+
     def save(self, *args, **kwargs):
+        # Oferta antigua: conservar los montos de comisión guardados, aunque el
+        # guardado use update_fields o la instancia venga de un diferido (only/defer).
+        historicos = None
+        if not self._state.adding and self.pk is not None:
+            historicos = (
+                type(self).objects.filter(pk=self.pk)
+                .values(*self.CAMPOS_COMISION_HISTORICA)
+                .first()
+            )
         # Calcular precios automáticamente antes de guardar
         self.calcular_precios()
+        if historicos:
+            for campo, valor in historicos.items():
+                setattr(self, campo, valor)
         self.clean()
         super().save(*args, **kwargs)
     

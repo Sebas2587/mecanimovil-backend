@@ -154,7 +154,17 @@ class OfertaServicioSerializer(serializers.ModelSerializer):
     nombre_proveedor = serializers.CharField(read_only=True)
     fotos_servicio = FotoServicioSerializer(many=True, read_only=True)
     repuestos_info = serializers.SerializerMethodField(read_only=True)
-    
+
+    def to_representation(self, instance):
+        # Este serializador llega a clientes (ofertas públicas, carrito, líneas de
+        # orden). La comisión de plataforma ya no existe y no debe ser visible para
+        # el cliente, tampoco la histórica guardada en ofertas antiguas.
+        data = super().to_representation(instance)
+        for campo in ('comision_mecanmovil', 'iva_sobre_comision'):
+            if campo in data:
+                data[campo] = '0.00'
+        return data
+
     class Meta:
         model = OfertaServicio
         fields = (

@@ -13,8 +13,6 @@ from mecanimovilapp.apps.pagos.models import LiquidacionProveedor, Pago
 
 logger = logging.getLogger(__name__)
 
-COMISION_RATE = Decimal('0.20')
-IVA_RATE = Decimal('0.19')
 
 
 def _clp(value: Decimal) -> Decimal:
@@ -84,13 +82,13 @@ def _resolver_proveedor_desde_pago(pago: Pago):
 
 
 def calcular_montos_liquidacion(monto_cobrado: Decimal) -> tuple[Decimal, Decimal, Decimal]:
-    """Calcula comisión plataforma (20% + IVA) y neto al proveedor."""
+    """Sin comisión de plataforma: el proveedor recibe el total cobrado al cliente.
+
+    Las liquidaciones ya registradas conservan sus montos: solo se usa al crear
+    una liquidación nueva (registrar_liquidacion_desde_pago es idempotente).
+    """
     monto = _clp(monto_cobrado)
-    comision = _clp(monto * COMISION_RATE)
-    iva_comision = _clp(comision * IVA_RATE)
-    comision_total = comision + iva_comision
-    neto = monto - comision_total
-    return monto, comision_total, neto
+    return monto, Decimal('0'), monto
 
 
 def registrar_liquidacion_desde_pago(pago: Pago) -> LiquidacionProveedor | None:
