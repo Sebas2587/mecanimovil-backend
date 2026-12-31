@@ -440,7 +440,6 @@ class OfertaServicio(models.Model):
 
         # Constantes de cálculo
         IVA_RATE = Decimal('0.19')  # 19%
-        COMISION_RATE = Decimal('0.20')  # 20%
         
         # Costo total sin IVA
         costo_total_sin_iva = self.costo_mano_de_obra_sin_iva + self.costo_repuestos_sin_iva
@@ -451,14 +450,11 @@ class OfertaServicio(models.Model):
         # Precio final cliente (con IVA) — peso entero
         self.precio_publicado_cliente = _clp(costo_total_sin_iva + iva)
         
-        # Comisión MecaniMóvil (sobre costo sin IVA)
-        self.comision_mecanmovil = _clp(costo_total_sin_iva * COMISION_RATE)
-        
-        # IVA sobre la comisión
-        self.iva_sobre_comision = _clp(self.comision_mecanmovil * IVA_RATE)
-        
-        # Ganancia neta del proveedor
-        self.ganancia_neta_proveedor = _clp(costo_total_sin_iva - (costo_total_sin_iva * COMISION_RATE))
+        # Sin comisión de plataforma (eliminada el 31-12-2026; cobro por suscripción).
+        # La oferta es el precio vigente del catálogo: aplica a ofertas nuevas y antiguas.
+        self.comision_mecanmovil = Decimal('0')
+        self.iva_sobre_comision = Decimal('0')
+        self.ganancia_neta_proveedor = _clp(costo_total_sin_iva)
         
         # Actualizar precios legacy para compatibilidad (peso entero)
         if self.tipo_servicio == 'con_repuestos':
@@ -468,10 +464,26 @@ class OfertaServicio(models.Model):
             self.precio_sin_repuestos = self.precio_publicado_cliente
             self.precio_con_repuestos = self.precio_publicado_cliente
 
+    @property
+    def ganancia_neta_vigente(self):
+        """Ganancia neta actual del proveedor: todo el costo sin IVA, sin comisión."""
+        from decimal import Decimal, ROUND_HALF_UP
+
+        costo = (self.costo_mano_de_obra_sin_iva or Decimal('0')) + (
+            self.costo_repuestos_sin_iva or Decimal('0')
+        )
+        return Decimal(str(costo)).quantize(Decimal('1'), rounding=ROUND_HALF_UP)
+
     def save(self, *args, **kwargs):
         # Calcular precios automáticamente antes de guardar
         self.calcular_precios()
         self.clean()
+        # Un guardado parcial también debe persistir que ya no hay comisión.
+        update_fields = kwargs.get('update_fields')
+        if update_fields:
+            kwargs['update_fields'] = set(update_fields) | {
+                'comision_mecanmovil', 'iva_sobre_comision', 'ganancia_neta_proveedor',
+            }
         super().save(*args, **kwargs)
     
     @property

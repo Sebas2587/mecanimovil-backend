@@ -142,7 +142,29 @@ class FotoServicioUploadSerializer(serializers.ModelSerializer):
         return FotoServicio.objects.create(**validated_data)
 
 
-class OfertaServicioSerializer(serializers.ModelSerializer):
+class SinComisionOfertaMixin:
+    """La oferta es un precio vigente: se expone siempre sin comisión de plataforma.
+
+    No escribe en la base. Las claves se mantienen por compatibilidad con la API.
+    Los pagos y liquidaciones registrados conservan sus propios montos.
+    """
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        valores = {
+            'comision_mecanmovil': 0,
+            'iva_sobre_comision': 0,
+        }
+        if 'ganancia_neta_proveedor' in data:
+            valores['ganancia_neta_proveedor'] = instance.ganancia_neta_vigente
+        from decimal import Decimal
+        for campo, valor in valores.items():
+            if campo in data:
+                data[campo] = self.fields[campo].to_representation(Decimal(str(valor)))
+        return data
+
+
+class OfertaServicioSerializer(SinComisionOfertaMixin, serializers.ModelSerializer):
     """
     Serializador completo para el modelo OfertaServicio
     """
@@ -154,7 +176,7 @@ class OfertaServicioSerializer(serializers.ModelSerializer):
     nombre_proveedor = serializers.CharField(read_only=True)
     fotos_servicio = FotoServicioSerializer(many=True, read_only=True)
     repuestos_info = serializers.SerializerMethodField(read_only=True)
-    
+
     class Meta:
         model = OfertaServicio
         fields = (
@@ -276,7 +298,7 @@ class OfertaServicioSerializer(serializers.ModelSerializer):
         return None
 
 
-class OfertaServicioProveedorSerializer(serializers.ModelSerializer):
+class OfertaServicioProveedorSerializer(SinComisionOfertaMixin, serializers.ModelSerializer):
     """
     Serializador específico para que los proveedores creen y gestionen sus ofertas de servicios
     """
@@ -447,15 +469,15 @@ class OfertaServicioProveedorSerializer(serializers.ModelSerializer):
         precio_final = _clp(obj.precio_publicado_cliente)
         # IVA derivado como (precio final − costo neto) para que las partes sumen exacto.
         iva_total = precio_final - costo_total
-        monto_transferido = _clp(obj.precio_publicado_cliente - (obj.comision_mecanmovil + obj.iva_sobre_comision))
+        monto_transferido = precio_final
         
         return {
             'costo_total_sin_iva': float(costo_total),
             'iva_19_porciento': float(iva_total),
             'precio_final_cliente': float(precio_final),
-            'comision_mecanmovil_20_porciento': float(_clp(obj.comision_mecanmovil)),
-            'iva_sobre_comision': float(_clp(obj.iva_sobre_comision)),
-            'ganancia_neta_proveedor': float(_clp(obj.ganancia_neta_proveedor)),
+            'comision_mecanmovil_20_porciento': 0.0,
+            'iva_sobre_comision': 0.0,
+            'ganancia_neta_proveedor': float(obj.ganancia_neta_vigente),
             'monto_transferido': float(monto_transferido)
         }
     
