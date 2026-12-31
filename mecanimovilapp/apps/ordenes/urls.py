@@ -11,6 +11,7 @@ from .views import (
 from .views_asistente_agendamiento import AsistenteAgendamientoViewSet
 from .views_cita_agenda_personal import CitaAgendaPersonalViewSet, ProveedorAgendaViewSet
 from .views_guias_reparacion import GuiaReparacionGuardadaViewSet
+from . import views_ficha_edicion_v7
 from .views_cotizacion_canal import CotizacionCanalViewSet, CotizacionCanalPlantillaViewSet
 from .views_proveedor_repuestos import PrecioProveedorTallerViewSet, ProveedorRepuestosViewSet
 from .views_cotizacion_publica import (
@@ -91,6 +92,10 @@ router.register(
 # - /api/usuarios/mecanicos-domicilio/{id}/horarios_disponibles/
 
 urlpatterns = [
+    path('ficha-vehiculo-v7/', views_ficha_edicion_v7.ficha_vehiculo_v7, name='ficha-vehiculo-v7'),
+    path('ficha-vehiculo-v7/cotizacion/<int:pk>/', views_ficha_edicion_v7.detalle_historial_v7, name='ficha-vehiculo-v7-detalle'),
+    path('cotizaciones-canal/<int:pk>/edicion-v7/', views_ficha_edicion_v7.edicion_cotizacion_v7, name='edicion-cotizacion-v7'),
+    path('cotizaciones-canal/<int:pk>/edicion-v7/calcular/', views_ficha_edicion_v7.calcular_edicion_v7, name='edicion-cotizacion-v7-calcular'),
     path('caja/', CajaPeriodoView.as_view(), name='caja-periodo'),
     path('caja/cobros/', CajaCobroManualView.as_view(), name='caja-cobro-manual'),
     path('caja/costos/', CajaCostoView.as_view(), name='caja-costo'),
